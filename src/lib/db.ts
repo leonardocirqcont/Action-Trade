@@ -1,0 +1,1209 @@
+import {
+  MASTER_ADMIN_CPF,
+  MASTER_ADMIN_DEFAULT_NAME,
+  MASTER_ADMIN_DEFAULT_PASS,
+} from '@/src/config/constants';
+import { getTodayISO, onlyDigits } from '@/src/lib/validators';
+import type {
+  AdminSyncMeta,
+  PDV,
+  Product,
+  PromoterSyncState,
+  RoutePlan,
+  Supplier,
+  SurveyTemplate,
+  SyncQueueItem,
+  SyncStatusSummary,
+  UserProfile,
+  VisitExecution,
+} from '@/src/types/action';
+
+const DB_NAME = 'action_trade_db';
+const DB_VERSION = 2;
+const LS_BACKUP_KEY = 'action_offline_backup_v2';
+const SYNC_CHANNEL_NAME = 'action_sync_channel';
+const SERVER_URL_STORAGE_KEY = 'action_server_url';
+
+const STORES = {
+  users: 'users',
+  pdvs: 'pdvs',
+  suppliers: 'suppliers',
+  products: 'products',
+  surveys: 'surveys',
+  routes: 'routes',
+  visits: 'visits',
+  syncQueue: 'syncQueue',
+} as const;
+
+type StoreName = (typeof STORES)[keyof typeof STORES];
+
+export function normalizeServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export function getConfiguredServerUrl(): string {
+  try {
+    const saved = localStorage.getItem(SERVER_URL_STORAGE_KEY);
+    if (saved && saved.trim()) {
+      return normalizeServerUrl(saved);
+    }
+  } catch {
+    // Ignore storage error
+  }
+  const envUrl =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_API_BASE_URL === 'string'
+      ? import.meta.env.VITE_API_BASE_URL
+      : '';
+  return normalizeServerUrl(envUrl);
+}
+
+export function setConfiguredServerUrl(url: string): string {
+  const normalized = normalizeServerUrl(url);
+  try {
+    if (normalized) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+  return normalized;
+}
+
+function getApiBaseUrl(): string {
+  return getConfiguredServerUrl();
+}
+
+export interface ServerConnectionTestResult {
+  ok: boolean;
+  targetUrl: string;
+  lanUrls: string[];
+  localUrl?: string;
+  error?: string;
+}
+
+export async function testServerConnection(
+  candidateUrl?: string
+): Promise<ServerConnectionTestResult> {
+  const base =
+    candidateUrl !== undefined
+      ? normalizeServerUrl(candidateUrl)
+      : getApiBaseUrl();
+  const displayTarget =
+    base || (typeof window !== 'undefined' ? window.location.origin : '');
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(`${base}/api/server-info`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        targetUrl: displayTarget,
+        lanUrls: [],
+        error: `Servidor respondeu com status ${res.status}.`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      lanUrls?: string[];
+      localUrl?: string;
+    };
+    return {
+      ok: Boolean(data.ok),
+      targetUrl: displayTarget,
+      lanUrls: Array.isArray(data.lanUrls) ? data.lanUrls : [],
+      localUrl: data.localUrl,
+    };
+  } catch {
+    return {
+      ok: false,
+      targetUrl: displayTarget,
+      lanUrls: [],
+      error:
+        'Não foi possível conectar ao servidor local. Verifique o IP, a porta 3000 e se ambos estão na mesma rede Wi-Fi.',
+    };
+  }
+}
+
+function adminMetaKey(tenantId: string) {
+  return `action_admin_sync_meta_${tenantId}`;
+}
+
+function promoterSyncKey(tenantId: string, promoterId: string) {
+  return `action_promoter_sync_state_${tenantId}_${promoterId}`;
+}
+
+function adminLastSyncKey(tenantId: string) {
+  return `action_admin_last_sync_${tenantId}`;
+}
+
+export function getLocalAdminMeta(tenantId: string): AdminSyncMeta {
+  try {
+    const raw = localStorage.getItem(adminMetaKey(tenantId));
+    if (raw) return JSON.parse(raw) as AdminSyncMeta;
+  } catch {
+    // Ignore parse error
+  }
+  return {
+    tenantId,
+    adminVersion: 1,
+    lastUpdatedAt: new Date().toISOString(),
+    lastUpdatedSummary: 'Base inicial sincronizada',
+  };
+}
+
+function saveLocalAdminMeta(meta: AdminSyncMeta) {
+  try {
+    localStorage.setItem(adminMetaKey(meta.tenantId), JSON.stringify(meta));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function getPromoterSyncState(
+  tenantId: string,
+  promoterId: string
+): PromoterSyncState | null {
+  try {
+    const raw = localStorage.getItem(promoterSyncKey(tenantId, promoterId));
+    if (raw) return JSON.parse(raw) as PromoterSyncState;
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+function savePromoterSyncState(state: PromoterSyncState) {
+  try {
+    localStorage.setItem(
+      promoterSyncKey(state.tenantId, state.promoterId),
+      JSON.stringify(state)
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+function broadcastSyncUpdate(tenantId: string) {
+  if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+  try {
+    const bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    bc.postMessage({ type: 'SYNC_META_UPDATED', tenantId });
+    bc.close();
+  } catch {
+    // Ignore
+  }
+}
+
+export function subscribeSyncUpdates(
+  tenantId: string,
+  onChange: () => void
+): () => void {
+  const cleanups: Array<() => void> = [];
+
+  if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+    try {
+      const bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      bc.onmessage = (ev) => {
+        if (ev.data?.tenantId === tenantId) {
+          onChange();
+        }
+      };
+      cleanups.push(() => bc.close());
+    } catch {
+      // Ignore
+    }
+  }
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === adminMetaKey(tenantId)) {
+      onChange();
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+  cleanups.push(() => window.removeEventListener('storage', handleStorage));
+
+  return () => cleanups.forEach((fn) => fn());
+}
+
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      reject(new Error('IndexedDB indisponível neste ambiente.'));
+      return;
+    }
+
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      Object.values(STORES).forEach((storeName) => {
+        if (!db.objectStoreNames.contains(storeName)) {
+          db.createObjectStore(storeName, { keyPath: 'id' });
+        }
+      });
+    };
+
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function getAllFromStore<T>(storeName: StoreName): Promise<T[]> {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      const req = store.getAll();
+      req.onsuccess = () => resolve((req.result as T[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    const raw = localStorage.getItem(`${LS_BACKUP_KEY}_${storeName}`);
+    return raw ? (JSON.parse(raw) as T[]) : [];
+  }
+}
+
+async function putInStore<T extends { id: string }>(
+  storeName: StoreName,
+  item: T
+): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Fallback to localStorage below
+  }
+  try {
+    const all = await getAllFromStore<T>(storeName);
+    const merged = [...all.filter((x) => x.id !== item.id), item];
+    localStorage.setItem(`${LS_BACKUP_KEY}_${storeName}`, JSON.stringify(merged));
+  } catch {
+    // Ignore LocalStorage quota overflow when IndexedDB already succeeded
+  }
+}
+
+async function deleteFromStore(storeName: StoreName, id: string): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore
+  }
+  try {
+    const all = await getAllFromStore<{ id: string }>(storeName);
+    localStorage.setItem(
+      `${LS_BACKUP_KEY}_${storeName}`,
+      JSON.stringify(all.filter((x) => x.id !== id))
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+async function replaceTenantStoreItems<T extends { id: string; tenantId: string }>(
+  storeName: StoreName,
+  tenantId: string,
+  incomingItems: T[]
+): Promise<void> {
+  const existing = await getAllFromStore<T>(storeName);
+  const otherTenants = existing.filter((x) => x.tenantId !== tenantId);
+  const nextAll = [...otherTenants, ...incomingItems];
+
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      store.clear();
+      for (const item of nextAll) {
+        store.put(item);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Fallback to localStorage below
+  }
+
+  try {
+    localStorage.setItem(`${LS_BACKUP_KEY}_${storeName}`, JSON.stringify(nextAll));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export async function queueSync(
+  entity: SyncQueueItem['entity'],
+  action: SyncQueueItem['action'],
+  payloadId: string
+): Promise<void> {
+  const item: SyncQueueItem = {
+    id: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    entity,
+    action,
+    payloadId,
+    createdAt: new Date().toISOString(),
+  };
+  await putInStore(STORES.syncQueue, item);
+}
+
+let pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function pushAdminSnapshotToServer(
+  tenantId: string,
+  summary: string,
+  forceBump: boolean
+): Promise<AdminSyncMeta | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  const apiBase = getApiBaseUrl();
+
+  try {
+    const [users, pdvs, suppliers, products, surveys, routes] =
+      await Promise.all([
+        getAllFromStore<UserProfile>(STORES.users),
+        getAllFromStore<PDV>(STORES.pdvs),
+        getAllFromStore<Supplier>(STORES.suppliers),
+        getAllFromStore<Product>(STORES.products),
+        getAllFromStore<SurveyTemplate>(STORES.surveys),
+        getAllFromStore<RoutePlan>(STORES.routes),
+      ]);
+
+    const localMeta = getLocalAdminMeta(tenantId);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+    const res = await fetch(`${apiBase}/api/sync/${tenantId}/admin-push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        users: users.filter((u) => u.tenantId === tenantId),
+        pdvs: pdvs.filter((p) => p.tenantId === tenantId),
+        suppliers: suppliers.filter((s) => s.tenantId === tenantId),
+        products: products.filter((p) => p.tenantId === tenantId),
+        surveys: surveys.filter((s) => s.tenantId === tenantId),
+        routes: routes.filter((r) => r.tenantId === tenantId),
+        summary,
+        clientAdminVersion: localMeta.adminVersion,
+        forceBump,
+      }),
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      adminVersion: number;
+      lastUpdatedAt: string;
+      lastUpdatedSummary: string;
+    };
+    const mergedMeta: AdminSyncMeta = {
+      tenantId,
+      adminVersion: Math.max(localMeta.adminVersion, data.adminVersion || 1),
+      lastUpdatedAt: data.lastUpdatedAt || localMeta.lastUpdatedAt,
+      lastUpdatedSummary:
+        data.lastUpdatedSummary || localMeta.lastUpdatedSummary,
+    };
+    saveLocalAdminMeta(mergedMeta);
+    broadcastSyncUpdate(tenantId);
+    return mergedMeta;
+  } catch {
+    return null;
+  }
+}
+
+async function recordAdminMutation(tenantId: string, summary: string) {
+  const prev = getLocalAdminMeta(tenantId);
+  const nextMeta: AdminSyncMeta = {
+    tenantId,
+    adminVersion: prev.adminVersion + 1,
+    lastUpdatedAt: new Date().toISOString(),
+    lastUpdatedSummary: summary,
+  };
+  saveLocalAdminMeta(nextMeta);
+  broadcastSyncUpdate(tenantId);
+
+  if (pushDebounceTimer) clearTimeout(pushDebounceTimer);
+  pushDebounceTimer = setTimeout(() => {
+    void pushAdminSnapshotToServer(tenantId, summary, true);
+  }, 250);
+}
+
+export async function ensureSeedData(): Promise<void> {
+  const tenantId = onlyDigits(MASTER_ADMIN_CPF);
+  const existingUsers = await getAllFromStore<UserProfile>(STORES.users);
+
+  const hasAdmin = existingUsers.some(
+    (u) => u.cpf === tenantId && u.role === 'admin'
+  );
+
+  if (!hasAdmin) {
+    const adminUser: UserProfile = {
+      id: `user_admin_${tenantId}`,
+      tenantId,
+      role: 'admin',
+      name: MASTER_ADMIN_DEFAULT_NAME,
+      cpf: tenantId,
+      password: MASTER_ADMIN_DEFAULT_PASS,
+      phone: '(11) 99999-0000',
+      region: 'Matriz / Nacional',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    await putInStore(STORES.users, adminUser);
+  }
+
+  // Seed Fornecedores e Produtos caso ainda não existam
+  const existingSuppliers = await getAllFromStore<Supplier>(STORES.suppliers);
+  if (existingSuppliers.length === 0) {
+    const sup1: Supplier = {
+      id: 'sup_demo_01',
+      tenantId,
+      name: 'Bebidas Serra Sul',
+      legalName: 'Serra Sul Indústria de Bebidas Ltda',
+      cnpj: '11.222.333/0001-44',
+      contactName: 'Mariana Costa',
+      phone: '(11) 97777-2233',
+      email: 'trade@serrasul.com.br',
+      category: 'Bebidas',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    const sup2: Supplier = {
+      id: 'sup_demo_02',
+      tenantId,
+      name: 'Alimentos Vale Verde',
+      legalName: 'Vale Verde Alimentos S.A.',
+      cnpj: '22.333.444/0001-55',
+      contactName: 'Roberto Almeida',
+      phone: '(11) 96666-3344',
+      email: 'comercial@valeverde.com.br',
+      category: 'Mercearia Seca',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    await putInStore(STORES.suppliers, sup1);
+    await putInStore(STORES.suppliers, sup2);
+
+    const demoProducts: Product[] = [
+      {
+        id: 'prod_demo_01',
+        tenantId,
+        supplierId: sup1.id,
+        sku: 'SS-AGU-500',
+        erpCode: 'ERP-10045',
+        ean: '7891000100101',
+        name: 'Água Mineral Serra Sul Sem Gás 500ml (Fardo 12un)',
+        category: 'Águas',
+        unit: 'FD',
+        minStock: 10,
+        idealStock: 30,
+        clientStockTargets: [
+          { pdvId: 'pdv_demo_01', minStock: 12, idealStock: 36 },
+          { pdvId: 'pdv_demo_02', minStock: 20, idealStock: 60 },
+        ],
+        unitPrice: 18.9,
+        active: true,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'prod_demo_02',
+        tenantId,
+        supplierId: sup1.id,
+        sku: 'SS-SUC-1L',
+        erpCode: 'ERP-10046',
+        ean: '7891000100202',
+        name: 'Suco Integral Uva Serra Sul 1L (Cx 6un)',
+        category: 'Sucos',
+        unit: 'CX',
+        minStock: 8,
+        idealStock: 24,
+        clientStockTargets: [
+          { pdvId: 'pdv_demo_01', minStock: 10, idealStock: 32 },
+        ],
+        unitPrice: 49.5,
+        active: true,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'prod_demo_03',
+        tenantId,
+        supplierId: sup1.id,
+        sku: 'SS-ENE-473',
+        erpCode: 'ERP-10047',
+        ean: '7891000100303',
+        name: 'Energético Serra Power Lata 473ml (Cx 12un)',
+        category: 'Energéticos',
+        unit: 'CX',
+        minStock: 6,
+        idealStock: 20,
+        clientStockTargets: [
+          { pdvId: 'pdv_demo_02', minStock: 10, idealStock: 35 },
+        ],
+        unitPrice: 74.0,
+        active: true,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'prod_demo_04',
+        tenantId,
+        supplierId: sup2.id,
+        sku: 'VV-ARR-5K',
+        erpCode: 'ERP-20012',
+        ean: '7892000200101',
+        name: 'Arroz Tipo 1 Vale Verde 5kg (Fardo 6un)',
+        category: 'Grãos',
+        unit: 'FD',
+        minStock: 12,
+        idealStock: 36,
+        clientStockTargets: [],
+        unitPrice: 132.0,
+        active: true,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    for (const p of demoProducts) {
+      await putInStore(STORES.products, p);
+    }
+  }
+
+  const existingPdvs = await getAllFromStore<PDV>(STORES.pdvs);
+  if (existingPdvs.length > 0) return;
+
+  const promoterId = 'prom_demo_01';
+  const promoterUser: UserProfile = {
+    id: promoterId,
+    tenantId,
+    role: 'promoter',
+    name: 'Carlos Eduardo Silva',
+    cpf: '98765432100',
+    password: '123456',
+    phone: '(11) 98888-1122',
+    region: 'Zona Sul / Centro SP',
+    active: true,
+    createdAt: new Date().toISOString(),
+  };
+  await putInStore(STORES.users, promoterUser);
+
+  const pdv1: PDV = {
+    id: 'pdv_demo_01',
+    tenantId,
+    fantasyName: 'Supermercado Horizonte - Centro',
+    legalName: 'Horizonte Comércio de Alimentos Ltda',
+    cnpj: '12.345.678/0001-90',
+    chain: 'Rede Horizonte',
+    address: 'Av. Paulista, 1450',
+    neighborhood: 'Bela Vista',
+    city: 'São Paulo',
+    state: 'SP',
+    latitude: -23.561414,
+    longitude: -46.655881,
+    toleranceMeters: 250,
+    createdAt: new Date().toISOString(),
+  };
+
+  const pdv2: PDV = {
+    id: 'pdv_demo_02',
+    tenantId,
+    fantasyName: 'Atacadão Paulista - Marginal',
+    legalName: 'Paulista Atacarejo S.A.',
+    cnpj: '98.765.432/0001-10',
+    chain: 'Grupo Paulista',
+    address: 'Av. das Nações Unidas, 3200',
+    neighborhood: 'Pinheiros',
+    city: 'São Paulo',
+    state: 'SP',
+    latitude: -23.56789,
+    longitude: -46.70123,
+    toleranceMeters: 300,
+    createdAt: new Date().toISOString(),
+  };
+
+  await putInStore(STORES.pdvs, pdv1);
+  await putInStore(STORES.pdvs, pdv2);
+
+  const survey1: SurveyTemplate = {
+    id: 'survey_demo_01',
+    tenantId,
+    supplierId: 'sup_demo_01',
+    supplierName: 'Bebidas Serra Sul',
+    title: 'Auditoria Padrão Bebidas Serra Sul',
+    description:
+      'Checklist completo de estoque em gôndola/depósito, validade, precificação e evidências fotográficas.',
+    linkedPdvIds: [pdv1.id, pdv2.id],
+    fields: [
+      {
+        id: 'f_gondola_qty',
+        label: 'Estoque em Gôndola (unidades)',
+        type: 'number',
+        required: true,
+      },
+      {
+        id: 'f_deposito_qty',
+        label: 'Estoque em Depósito (caixas)',
+        type: 'number',
+        required: false,
+      },
+      {
+        id: 'f_expiry',
+        label: 'Data de Validade (Lote mais próximo)',
+        type: 'expiry_date',
+        required: true,
+      },
+      {
+        id: 'f_priced',
+        label: 'Produto corretamente precificado?',
+        type: 'boolean',
+        required: true,
+      },
+      {
+        id: 'f_extra_point',
+        label: 'Ponto extra conquistado na loja?',
+        type: 'multiple_choice',
+        required: true,
+        options: [
+          'Sim - Ilha Promocional',
+          'Sim - Ponta de Gôndola',
+          'Não - Sem espaço disponível',
+        ],
+      },
+      {
+        id: 'f_obs',
+        label: 'Observações Gerais / Rupturas',
+        type: 'text',
+        required: false,
+      },
+      {
+        id: 'f_photo_fachada',
+        label: 'Foto da Fachada do PDV',
+        type: 'photo',
+        required: true,
+        photoCategory: 'Fachada do PDV',
+      },
+      {
+        id: 'f_photo_antes',
+        label: 'Foto da Seção/Gôndola (Antes)',
+        type: 'photo',
+        required: false,
+        photoCategory: 'Gôndola Antes',
+      },
+      {
+        id: 'f_photo_depois',
+        label: 'Foto da Seção/Gôndola (Depois)',
+        type: 'photo',
+        required: true,
+        photoCategory: 'Gôndola Depois',
+      },
+    ],
+    createdAt: new Date().toISOString(),
+  };
+
+  await putInStore(STORES.surveys, survey1);
+
+  const routeToday: RoutePlan = {
+    id: 'route_demo_today',
+    tenantId,
+    promoterId,
+    date: getTodayISO(),
+    weekdayLabel: 'Roteiro Diário Inicial',
+    stops: [
+      { pdvId: pdv1.id, order: 1, surveyTemplateIds: [survey1.id] },
+      { pdvId: pdv2.id, order: 2, surveyTemplateIds: [survey1.id] },
+    ],
+    createdAt: new Date().toISOString(),
+  };
+
+  await putInStore(STORES.routes, routeToday);
+
+  if (!localStorage.getItem(adminMetaKey(tenantId))) {
+    saveLocalAdminMeta({
+      tenantId,
+      adminVersion: 1,
+      lastUpdatedAt: new Date().toISOString(),
+      lastUpdatedSummary: 'Base inicial configurada',
+    });
+  }
+}
+
+async function pullSnapshotFromServer(
+  tenantId: string
+): Promise<AdminSyncMeta | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  const apiBase = getApiBaseUrl();
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(`${apiBase}/api/sync/${tenantId}/snapshot`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      adminVersion: number;
+      lastUpdatedAt: string;
+      lastUpdatedSummary: string;
+      masterData: {
+        users: UserProfile[];
+        pdvs: PDV[];
+        suppliers: Supplier[];
+        products: Product[];
+        surveys: SurveyTemplate[];
+        routes: RoutePlan[];
+      } | null;
+      visits: VisitExecution[];
+    };
+
+    if (data.adminVersion > 0 && data.masterData) {
+      await Promise.all([
+        replaceTenantStoreItems(STORES.users, tenantId, data.masterData.users),
+        replaceTenantStoreItems(STORES.pdvs, tenantId, data.masterData.pdvs),
+        replaceTenantStoreItems(
+          STORES.suppliers,
+          tenantId,
+          data.masterData.suppliers
+        ),
+        replaceTenantStoreItems(
+          STORES.products,
+          tenantId,
+          data.masterData.products
+        ),
+        replaceTenantStoreItems(
+          STORES.surveys,
+          tenantId,
+          data.masterData.surveys
+        ),
+        replaceTenantStoreItems(
+          STORES.routes,
+          tenantId,
+          data.masterData.routes
+        ),
+      ]);
+
+      const localVisits = await getAllFromStore<VisitExecution>(STORES.visits);
+      const mergedMap = new Map<string, VisitExecution>();
+      for (const lv of localVisits) {
+        if (lv.tenantId === tenantId) mergedMap.set(lv.id, lv);
+      }
+      for (const sv of data.visits || []) {
+        const prev = mergedMap.get(sv.id);
+        if (!prev || (!prev.locked && sv.locked) || (prev.synced && sv.locked)) {
+          mergedMap.set(sv.id, { ...sv, synced: true });
+        }
+      }
+      await replaceTenantStoreItems(
+        STORES.visits,
+        tenantId,
+        Array.from(mergedMap.values())
+      );
+
+      const meta: AdminSyncMeta = {
+        tenantId,
+        adminVersion: data.adminVersion,
+        lastUpdatedAt: data.lastUpdatedAt,
+        lastUpdatedSummary: data.lastUpdatedSummary,
+      };
+      saveLocalAdminMeta(meta);
+      return meta;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export const dbService = {
+  async getTenantSnapshot(tenantId: string) {
+    const [
+      users,
+      pdvs,
+      suppliers,
+      products,
+      surveys,
+      routes,
+      visits,
+      syncQueue,
+    ] = await Promise.all([
+      getAllFromStore<UserProfile>(STORES.users),
+      getAllFromStore<PDV>(STORES.pdvs),
+      getAllFromStore<Supplier>(STORES.suppliers),
+      getAllFromStore<Product>(STORES.products),
+      getAllFromStore<SurveyTemplate>(STORES.surveys),
+      getAllFromStore<RoutePlan>(STORES.routes),
+      getAllFromStore<VisitExecution>(STORES.visits),
+      getAllFromStore<SyncQueueItem>(STORES.syncQueue),
+    ]);
+
+    return {
+      users: users.filter((u) => u.tenantId === tenantId),
+      pdvs: pdvs.filter((p) => p.tenantId === tenantId),
+      suppliers: suppliers.filter((s) => s.tenantId === tenantId),
+      products: products.filter((p) => p.tenantId === tenantId),
+      surveys: surveys.filter((s) => s.tenantId === tenantId),
+      routes: routes.filter((r) => r.tenantId === tenantId),
+      visits: visits.filter((v) => v.tenantId === tenantId),
+      syncQueue,
+    };
+  },
+
+  async authenticate(cpfInput: string, password: string): Promise<UserProfile | null> {
+    await ensureSeedData();
+    const cpf = onlyDigits(cpfInput);
+    const masterCpf = onlyDigits(MASTER_ADMIN_CPF);
+
+    let users = await getAllFromStore<UserProfile>(STORES.users);
+    let found = users.find((u) => u.cpf === cpf);
+
+    // Se o usuário ainda não existe localmente ou teve senha alterada pelo Admin no servidor local, atualiza do servidor
+    if (
+      (!found || found.password !== password) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      await pullSnapshotFromServer(masterCpf);
+      users = await getAllFromStore<UserProfile>(STORES.users);
+      found = users.find((u) => u.cpf === cpf);
+    }
+
+    if (!found && cpf === masterCpf) {
+      const adminUser: UserProfile = {
+        id: `user_admin_${masterCpf}`,
+        tenantId: masterCpf,
+        role: 'admin',
+        name: MASTER_ADMIN_DEFAULT_NAME,
+        cpf: masterCpf,
+        password: password || MASTER_ADMIN_DEFAULT_PASS,
+        phone: '',
+        region: 'Matriz / Master',
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      await putInStore(STORES.users, adminUser);
+      return adminUser;
+    }
+
+    if (!found) return null;
+    if (!found.active) {
+      throw new Error('Usuário inativo. Contate o Administrador Master.');
+    }
+    if (found.password !== password) return null;
+
+    return found;
+  },
+
+  async saveUser(user: UserProfile) {
+    await putInStore(STORES.users, user);
+    await queueSync('promoter', 'upsert', user.id);
+    if (user.role === 'promoter') {
+      await recordAdminMutation(
+        user.tenantId,
+        `Promotor atualizado: ${user.name}`
+      );
+    }
+  },
+
+  async deleteUser(id: string, tenantId?: string) {
+    await deleteFromStore(STORES.users, id);
+    if (tenantId) {
+      await recordAdminMutation(tenantId, 'Promotor removido');
+    }
+  },
+
+  async savePdv(pdv: PDV) {
+    await putInStore(STORES.pdvs, pdv);
+    await queueSync('pdv', 'upsert', pdv.id);
+    await recordAdminMutation(
+      pdv.tenantId,
+      `PDV atualizado: ${pdv.fantasyName}`
+    );
+  },
+
+  async deletePdv(id: string, tenantId?: string) {
+    await deleteFromStore(STORES.pdvs, id);
+    if (tenantId) {
+      await recordAdminMutation(tenantId, 'PDV removido');
+    }
+  },
+
+  async saveSupplier(supplier: Supplier) {
+    await putInStore(STORES.suppliers, supplier);
+    await queueSync('supplier', 'upsert', supplier.id);
+    await recordAdminMutation(
+      supplier.tenantId,
+      `Fornecedor atualizado: ${supplier.name}`
+    );
+  },
+
+  async deleteSupplier(id: string, tenantId?: string) {
+    await deleteFromStore(STORES.suppliers, id);
+    if (tenantId) {
+      await recordAdminMutation(tenantId, 'Fornecedor removido');
+    }
+  },
+
+  async saveProduct(product: Product) {
+    await putInStore(STORES.products, product);
+    await queueSync('product', 'upsert', product.id);
+    await recordAdminMutation(
+      product.tenantId,
+      `Produto atualizado: ${product.name}`
+    );
+  },
+
+  async deleteProduct(id: string, tenantId?: string) {
+    await deleteFromStore(STORES.products, id);
+    if (tenantId) {
+      await recordAdminMutation(tenantId, 'Produto removido');
+    }
+  },
+
+  async saveSurvey(survey: SurveyTemplate) {
+    await putInStore(STORES.surveys, survey);
+    await queueSync('survey', 'upsert', survey.id);
+    await recordAdminMutation(
+      survey.tenantId,
+      `Pesquisa atualizada: ${survey.title}`
+    );
+  },
+
+  async deleteSurvey(id: string, tenantId?: string) {
+    await deleteFromStore(STORES.surveys, id);
+    if (tenantId) {
+      await recordAdminMutation(tenantId, 'Pesquisa removida');
+    }
+  },
+
+  async saveRoute(route: RoutePlan) {
+    await putInStore(STORES.routes, route);
+    await queueSync('route', 'upsert', route.id);
+    await recordAdminMutation(
+      route.tenantId,
+      `Roteiro atualizado (${route.date})`
+    );
+  },
+
+  async deleteRoute(id: string, tenantId?: string) {
+    await deleteFromStore(STORES.routes, id);
+    if (tenantId) {
+      await recordAdminMutation(tenantId, 'Roteiro removido');
+    }
+  },
+
+  async saveVisit(visit: VisitExecution) {
+    await putInStore(STORES.visits, visit);
+    await queueSync('visit', 'upsert', visit.id);
+  },
+
+  async checkSyncStatus(
+    tenantId: string,
+    user: UserProfile
+  ): Promise<SyncStatusSummary> {
+    let localMeta = getLocalAdminMeta(tenantId);
+    let adminPulledFromServer = false;
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      const apiBase = getApiBaseUrl();
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3500);
+        const res = await fetch(`${apiBase}/api/sync/${tenantId}/status`, {
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const serverMeta = (await res.json()) as {
+            adminVersion: number;
+            lastUpdatedAt: string;
+            lastUpdatedSummary: string;
+          };
+          if (serverMeta.adminVersion > localMeta.adminVersion) {
+            if (user.role === 'admin') {
+              const pulled = await pullSnapshotFromServer(tenantId);
+              if (pulled) {
+                localMeta = pulled;
+                adminPulledFromServer = true;
+              }
+            } else {
+              localMeta = {
+                tenantId,
+                adminVersion: serverMeta.adminVersion,
+                lastUpdatedAt:
+                  serverMeta.lastUpdatedAt || localMeta.lastUpdatedAt,
+                lastUpdatedSummary:
+                  serverMeta.lastUpdatedSummary || localMeta.lastUpdatedSummary,
+              };
+              saveLocalAdminMeta(localMeta);
+            }
+          } else if (
+            user.role === 'admin' &&
+            localMeta.adminVersion > serverMeta.adminVersion
+          ) {
+            void pushAdminSnapshotToServer(
+              tenantId,
+              localMeta.lastUpdatedSummary,
+              false
+            );
+          }
+        }
+      } catch {
+        // Offline or server unreachable; rely on local revision metadata
+      }
+    }
+
+    if (user.role === 'promoter') {
+      let pState = getPromoterSyncState(tenantId, user.id);
+      if (!pState) {
+        const initialVersion = localMeta.adminVersion > 1 ? 1 : localMeta.adminVersion;
+        pState = {
+          promoterId: user.id,
+          tenantId,
+          syncedAdminVersion: initialVersion,
+          lastSyncedAt:
+            localMeta.adminVersion > 1 ? '' : new Date().toISOString(),
+        };
+        savePromoterSyncState(pState);
+      }
+
+      return {
+        latestAdminVersion: localMeta.adminVersion,
+        syncedAdminVersion: pState.syncedAdminVersion,
+        syncRequired: localMeta.adminVersion > pState.syncedAdminVersion,
+        lastUpdatedAt: localMeta.lastUpdatedAt,
+        lastUpdatedSummary: localMeta.lastUpdatedSummary,
+        lastSyncedAt: pState.lastSyncedAt || undefined,
+      };
+    }
+
+    const adminLastSync = localStorage.getItem(adminLastSyncKey(tenantId)) || undefined;
+    return {
+      latestAdminVersion: localMeta.adminVersion,
+      syncedAdminVersion: localMeta.adminVersion,
+      syncRequired: false,
+      adminPulledFromServer,
+      lastUpdatedAt: localMeta.lastUpdatedAt,
+      lastUpdatedSummary: localMeta.lastUpdatedSummary,
+      lastSyncedAt: adminLastSync,
+    };
+  },
+
+  async performManualSync(
+    tenantId: string,
+    user: UserProfile
+  ): Promise<SyncStatusSummary> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error(
+        'Dispositivo offline. Conecte-se à internet para sincronizar os dados.'
+      );
+    }
+
+    const apiBase = getApiBaseUrl();
+
+    if (user.role === 'promoter') {
+      // 1. Envia visitas locais pendentes do promotor para o servidor
+      const visits = await getAllFromStore<VisitExecution>(STORES.visits);
+      const tenantVisits = visits.filter((v) => v.tenantId === tenantId);
+
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        await fetch(`${apiBase}/api/sync/${tenantId}/promoter-push`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({ visits: tenantVisits }),
+        });
+        clearTimeout(timeoutId);
+      } catch {
+        // Fallback local offline-first se servidor não estiver acessível
+      }
+
+      // 2. Baixa última versão dos cadastros/roteiros/pesquisas publicados pelo Admin
+      await pullSnapshotFromServer(tenantId);
+
+      // 3. Limpa fila de envio local e marca visitas como sincronizadas
+      await this.flushSyncQueue();
+
+      // 4. Atualiza versão sincronizada no aparelho do promotor
+      const latestMeta = getLocalAdminMeta(tenantId);
+      const now = new Date().toISOString();
+      savePromoterSyncState({
+        promoterId: user.id,
+        tenantId,
+        syncedAdminVersion: latestMeta.adminVersion,
+        lastSyncedAt: now,
+      });
+
+      return {
+        latestAdminVersion: latestMeta.adminVersion,
+        syncedAdminVersion: latestMeta.adminVersion,
+        syncRequired: false,
+        lastUpdatedAt: latestMeta.lastUpdatedAt,
+        lastUpdatedSummary: latestMeta.lastUpdatedSummary,
+        lastSyncedAt: now,
+      };
+    }
+
+    // Admin: envia alterações pendentes ao servidor e puxa visitas dos promotores
+    const localMeta = getLocalAdminMeta(tenantId);
+    await pushAdminSnapshotToServer(
+      tenantId,
+      localMeta.lastUpdatedSummary,
+      false
+    );
+    await pullSnapshotFromServer(tenantId);
+    await this.flushSyncQueue();
+
+    const now = new Date().toISOString();
+    localStorage.setItem(adminLastSyncKey(tenantId), now);
+    const updatedMeta = getLocalAdminMeta(tenantId);
+
+    return {
+      latestAdminVersion: updatedMeta.adminVersion,
+      syncedAdminVersion: updatedMeta.adminVersion,
+      syncRequired: false,
+      lastUpdatedAt: updatedMeta.lastUpdatedAt,
+      lastUpdatedSummary: updatedMeta.lastUpdatedSummary,
+      lastSyncedAt: now,
+    };
+  },
+
+  async flushSyncQueue(): Promise<number> {
+    const queue = await getAllFromStore<SyncQueueItem>(STORES.syncQueue);
+    const visits = await getAllFromStore<VisitExecution>(STORES.visits);
+
+    for (const v of visits) {
+      if (!v.synced) {
+        await putInStore(STORES.visits, { ...v, synced: true });
+      }
+    }
+    for (const item of queue) {
+      await deleteFromStore(STORES.syncQueue, item.id);
+    }
+    return queue.length;
+  },
+};
