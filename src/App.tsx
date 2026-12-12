@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, ShieldAlert, WifiOff, CheckCircle2, LogOut } from 'lucide-react';
 import { AppShell } from '@/src/components/AppShell';
+import { BrandLogo } from '@/src/components/BrandLogo';
 import { LoginScreen } from '@/src/components/LoginScreen';
 import { AdminDashboard } from '@/src/components/admin/AdminDashboard';
 import { PromoterManager } from '@/src/components/admin/PromoterManager';
@@ -205,8 +206,9 @@ export default function App() {
 
   if (!ready) {
     return (
-      <div className="min-h-screen bg-[#0F172A] flex items-center justify-center text-white font-bold text-sm">
-        Inicializando ACTION...
+      <div className="min-h-screen bg-[#0F172A] flex flex-col items-center justify-center gap-4 text-white font-bold text-sm">
+        <BrandLogo size="xl" />
+        <span>Inicializando ACTION...</span>
       </div>
     );
   }

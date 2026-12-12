@@ -1,4 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#0F172A"/>
-  <path d="M256 98L392 406H326L298 338H214L186 406H120L256 98ZM256 202L230 278H282L256 202Z" fill="#F97316"/>
+  <rect width="512" height="512" rx="96" fill="#FFFFFF"/>
+  <!-- Perna esquerda laranja do A -->
+  <path d="M236 86L108 356H172L256 172L284 232L332 190L278 86H236Z" fill="#FF6B00"/>
+  <!-- Perna direita azul marinho do A -->
+  <path d="M342 260L404 356H340L302 296L342 260Z" fill="#132347"/>
+  <!-- Checkmark azul-petróleo / marinho -->
+  <path d="M188 268L232 232L264 274L416 146L302 356L188 268Z" fill="#0891B2"/>
+  <path d="M188 268L232 232L264 274L302 356L188 268Z" fill="#132347" opacity="0.65"/>
 </svg>

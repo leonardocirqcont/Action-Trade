@@ -24,6 +24,7 @@ import { getConfiguredServerUrl, isNativeAndroidApp } from '@/src/lib/db';
 import { formatCPF, formatTimeBR, onlyDigits } from '@/src/lib/validators';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
 import { ServerConfigModal } from '@/src/components/ServerConfigModal';
+import { BrandLogo } from '@/src/components/BrandLogo';
 
 export type AdminTab =
   | 'dashboard'
@@ -111,9 +112,7 @@ export function AppShell({
       >
         <div className="h-14 px-4 flex items-center justify-between border-b border-slate-800">
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="w-8 h-8 rounded-lg bg-[#F97316] flex items-center justify-center font-extrabold text-base shrink-0">
-              A
-            </div>
+            <BrandLogo size="sm" />
             {!collapsed && (
               <div className="min-w-0">
                 <div className="font-extrabold tracking-tight text-base leading-none">
@@ -197,9 +196,12 @@ export function AppShell({
             >
               <Menu className="w-5 h-5" />
             </button>
-            <span className="md:hidden font-extrabold text-base text-[#0F172A] whitespace-nowrap">
-              ACTION
-            </span>
+            <div className="md:hidden flex items-center gap-2">
+              <BrandLogo size="xs" />
+              <span className="font-extrabold text-base text-[#0F172A] whitespace-nowrap">
+                ACTION
+              </span>
+            </div>
             <div className="hidden md:flex items-center gap-2 text-sm text-slate-500 min-w-0">
               <span className="font-semibold text-[#0F172A] whitespace-nowrap">
                 {activeNavLabel}
@@ -347,9 +349,7 @@ export function AppShell({
           <div className="relative w-72 max-w-[85vw] bg-[#0F172A] text-white h-full flex flex-col p-4 z-10 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-[#F97316] flex items-center justify-center font-extrabold shrink-0">
-                  A
-                </div>
+                <BrandLogo size="sm" />
                 <div className="min-w-0">
                   <div className="font-extrabold">ACTION</div>
                   <div className="text-xs text-slate-400 truncate">

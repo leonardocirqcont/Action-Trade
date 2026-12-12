@@ -18,6 +18,7 @@ import {
 } from '@/src/lib/validators';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
 import { ServerConfigModal } from '@/src/components/ServerConfigModal';
+import { BrandLogo } from '@/src/components/BrandLogo';
 
 interface LoginScreenProps {
   isOnline: boolean;
@@ -80,15 +81,13 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
         <div className="bg-[#0F172A] px-6 py-6 text-white border-b-2 border-[#F97316]">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#F97316] flex items-center justify-center font-extrabold text-xl text-white shrink-0">
-                A
-              </div>
+              <BrandLogo size="md" />
               <div>
                 <h1 className="text-xl font-extrabold tracking-tight leading-tight">
                   ACTION
                 </h1>
                 <p className="text-xs text-slate-300">
-                  Trade Marketing &amp; Merchandising
+                  Trade Marketing &amp; Execução
                 </p>
               </div>
             </div>

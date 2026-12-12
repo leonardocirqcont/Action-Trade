@@ -12,7 +12,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
+        includeAssets: [
+          'favicon.ico',
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'assets/aistudio/Gemini_Generated_Image_rmackprmackprmac_913982be.jpeg',
+        ],
         manifest: {
           id: '/',
           name: 'ACTION - Trade Marketing & Merchandising',

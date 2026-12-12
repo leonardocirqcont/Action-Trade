@@ -6,6 +6,10 @@ import {
   formatDateTimeBR,
   formatTimeBR,
 } from '@/src/lib/validators';
+import {
+  getBrandLogoCroppedDataUrl,
+  getCachedBrandLogoDataUrl,
+} from '@/src/lib/brandLogo';
 import type { PDV, VisitExecution } from '@/src/types/action';
 
 export interface StockShelfLifeRow {
@@ -316,6 +320,8 @@ export async function buildPhotoBookPptxBlob(
   pptx.author = 'ACTION Trade Marketing';
   pptx.title = 'Book Fotográfico - ACTION';
 
+  const logoDataUrl = await getBrandLogoCroppedDataUrl();
+
   const cover = pptx.addSlide();
   cover.background = { color: '0F172A' };
 
@@ -327,19 +333,29 @@ export async function buildPhotoBookPptxBlob(
     fill: { color: 'F97316' },
   });
 
+  if (logoDataUrl) {
+    cover.addImage({
+      data: logoDataUrl,
+      x: 0.9,
+      y: 0.55,
+      w: 1.25,
+      h: 1.25,
+    });
+  }
+
   cover.addText('ACTION', {
-    x: 0.9,
-    y: 1.2,
-    w: 8,
+    x: logoDataUrl ? 2.35 : 0.9,
+    y: 1.0,
+    w: 7,
     h: 0.6,
-    fontSize: 22,
+    fontSize: 24,
     bold: true,
     color: 'F97316',
   });
 
   cover.addText('Book Fotográfico - ACTION', {
     x: 0.9,
-    y: 1.85,
+    y: 2.05,
     w: 8.5,
     h: 1.0,
     fontSize: 38,
@@ -351,7 +367,7 @@ export async function buildPhotoBookPptxBlob(
     `Relatório Operacional de Execução em Pontos de Venda\n${filterSummary}\nGerado em: ${new Date().toLocaleString('pt-BR')}`,
     {
       x: 0.9,
-      y: 3.1,
+      y: 3.25,
       w: 8.5,
       h: 1.4,
       fontSize: 15,
@@ -396,10 +412,20 @@ export async function buildPhotoBookPptxBlob(
         fill: { color: 'F97316' },
       });
 
+      if (logoDataUrl) {
+        slide.addImage({
+          data: logoDataUrl,
+          x: 9.05,
+          y: 0.1,
+          w: 0.65,
+          h: 0.65,
+        });
+      }
+
       slide.addText(`${visit.pdvName} (${visit.pdvChain})`, {
         x: 0.4,
         y: 0.12,
-        w: 6.5,
+        w: 8.4,
         h: 0.35,
         fontSize: 16,
         bold: true,
@@ -413,7 +439,7 @@ export async function buildPhotoBookPptxBlob(
         {
           x: 0.4,
           y: 0.48,
-          w: 9.2,
+          w: 8.4,
           h: 0.28,
           fontSize: 10.5,
           color: 'CBD5E1',
@@ -486,19 +512,25 @@ export function buildOrderSuggestionPdfBlob(visit: VisitExecution): Blob {
   doc.setFillColor(249, 115, 22); // #F97316
   doc.rect(0, 28, pageW, 2, 'F');
 
+  const pdfLogo = getCachedBrandLogoDataUrl();
+  const titleX = pdfLogo ? margin + 23 : margin;
+  if (pdfLogo) {
+    doc.addImage(pdfLogo, 'PNG', margin, 4, 19, 19);
+  }
+
   doc.setTextColor(249, 115, 22);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text('ACTION', margin, 11);
+  doc.text('ACTION', titleX, 11);
 
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(16);
-  doc.text('Sugestão de Pedido de Reposição', margin, 19);
+  doc.setFontSize(15);
+  doc.text('Sugestão de Pedido de Reposição', titleX, 19);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(203, 213, 225);
-  doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, pageW - margin, 19, {
+  doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, pageW - margin, 11, {
     align: 'right',
   });
 

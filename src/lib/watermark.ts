@@ -1,6 +1,17 @@
+import { getBrandLogoCroppedDataUrl } from '@/src/lib/brandLogo';
+
+function loadImageElement(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
 /**
  * Processa a foto capturada da câmera/galeria e aplica marca d'água corporativa
- * no rodapé com Data, Hora, Nome do PDV e Categoria da foto.
+ * no rodapé com Logo ACTION, Data, Hora, Nome do PDV e Categoria da foto.
  */
 export async function applyPhotoWatermark(
   file: File,
@@ -11,6 +22,9 @@ export async function applyPhotoWatermark(
     coords?: { latitude: number; longitude: number };
   }
 ): Promise<string> {
+  const logoDataUrl = await getBrandLogoCroppedDataUrl();
+  const logoImg = logoDataUrl ? await loadImageElement(logoDataUrl) : null;
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Falha ao ler arquivo de imagem.'));
@@ -45,20 +59,33 @@ export async function applyPhotoWatermark(
         ctx.fillRect(0, yStart, width, 4);
 
         const padX = Math.max(16, Math.round(width * 0.025));
+        let textX = padX;
+
+        if (logoImg) {
+          const logoBox = Math.max(38, Math.round(barHeight * 0.72));
+          const logoY = yStart + 4 + Math.round((barHeight - 4 - logoBox) / 2);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.roundRect(padX, logoY, logoBox, logoBox, 8);
+          ctx.fill();
+          ctx.drawImage(logoImg, padX + 2, logoY + 2, logoBox - 4, logoBox - 4);
+          textX = padX + logoBox + Math.round(padX * 0.65);
+        }
+
         const fontLarge = Math.max(15, Math.round(barHeight * 0.26));
         const fontSmall = Math.max(12, Math.round(barHeight * 0.2));
         const nowText = new Date().toLocaleString('pt-BR');
 
         ctx.fillStyle = '#F97316';
         ctx.font = `bold ${fontLarge}px sans-serif`;
-        ctx.fillText('ACTION', padX, yStart + Math.round(barHeight * 0.42));
+        ctx.fillText('ACTION', textX, yStart + Math.round(barHeight * 0.42));
 
         const actionTextWidth = ctx.measureText('ACTION  |  ').width;
         ctx.fillStyle = '#FFFFFF';
         ctx.font = `bold ${fontLarge}px sans-serif`;
         ctx.fillText(
           `${options.pdvName} · ${options.category}`,
-          padX + actionTextWidth,
+          textX + actionTextWidth,
           yStart + Math.round(barHeight * 0.42)
         );
 
@@ -69,7 +96,7 @@ export async function applyPhotoWatermark(
           : '';
         ctx.fillText(
           `${nowText} · Promotor: ${options.promoterName}${gpsPart}`,
-          padX,
+          textX,
           yStart + Math.round(barHeight * 0.78)
         );
 
