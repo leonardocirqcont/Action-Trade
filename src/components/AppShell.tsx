@@ -20,7 +20,8 @@ import {
   Server,
 } from 'lucide-react';
 import type { UserProfile } from '@/src/types/action';
-import { formatCPF, formatTimeBR } from '@/src/lib/validators';
+import { getConfiguredServerUrl, isNativeAndroidApp } from '@/src/lib/db';
+import { formatCPF, formatTimeBR, onlyDigits } from '@/src/lib/validators';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
 import { ServerConfigModal } from '@/src/components/ServerConfigModal';
 
@@ -65,6 +66,10 @@ export function AppShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [hasServerUrl, setHasServerUrl] = useState(() =>
+    Boolean(getConfiguredServerUrl())
+  );
+  const needsAndroidServerConfig = isNativeAndroidApp() && !hasServerUrl;
 
   const adminNav = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -162,7 +167,9 @@ export function AppShell({
             <div className="px-3 py-2 rounded-xl bg-slate-800/70">
               <div className="text-xs font-bold truncate">{user.name}</div>
               <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                {formatCPF(user.cpf)}
+                {onlyDigits(user.cpf).length === 11
+                  ? formatCPF(user.cpf)
+                  : user.cpf}
               </div>
             </div>
           )}
@@ -199,7 +206,7 @@ export function AppShell({
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono text-xs truncate">
-                Base Master {formatCPF(user.tenantId)}
+                Base Master
               </span>
             </div>
           </div>
@@ -211,7 +218,11 @@ export function AppShell({
               type="button"
               onClick={() => setServerModalOpen(true)}
               title="Configurar ou visualizar servidor local"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#0F172A] whitespace-nowrap min-h-[36px]"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap min-h-[36px] ${
+                needsAndroidServerConfig
+                  ? 'border-amber-400 bg-amber-50 text-amber-900'
+                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#0F172A]'
+              }`}
             >
               <Server className="w-3.5 h-3.5 text-[#F97316]" />
               <span className="hidden lg:inline">Servidor</span>
@@ -269,6 +280,24 @@ export function AppShell({
 
         {/* Conteúdo */}
         <main className="flex-1 p-4 md:p-6 pb-20 md:pb-8 max-w-[1400px] w-full mx-auto">
+          {needsAndroidServerConfig && (
+            <button
+              type="button"
+              onClick={() => setServerModalOpen(true)}
+              className="mb-4 w-full text-left flex items-center justify-between gap-3 bg-amber-50 border border-amber-300 text-amber-900 px-4 py-3 rounded-xl text-xs font-semibold hover:bg-amber-100/80 transition"
+            >
+              <span className="flex items-center gap-2">
+                <Server className="w-4 h-4 text-[#F97316] shrink-0" />
+                <span>
+                  APK Android ainda não vinculado ao servidor do PC. Toque aqui
+                  para informar o IP local e integrar seus dados com o browser.
+                </span>
+              </span>
+              <span className="shrink-0 font-extrabold text-[#F97316]">
+                Configurar
+              </span>
+            </button>
+          )}
           {children}
         </main>
       </div>
@@ -409,7 +438,8 @@ export function AppShell({
       <ServerConfigModal
         open={serverModalOpen}
         onClose={() => setServerModalOpen(false)}
-        onServerSaved={() => {
+        onServerSaved={(url) => {
+          setHasServerUrl(Boolean(url));
           void handleSync();
         }}
       />

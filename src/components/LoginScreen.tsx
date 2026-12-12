@@ -9,12 +9,13 @@ import {
   CheckCircle2,
   Server,
 } from 'lucide-react';
+import { getConfiguredServerUrl, isNativeAndroidApp } from '@/src/lib/db';
 import {
-  MASTER_ADMIN_CPF,
-  MASTER_ADMIN_DEFAULT_PASS,
-} from '@/src/config/constants';
-import { getConfiguredServerUrl } from '@/src/lib/db';
-import { formatCPF, isValidCPF, onlyDigits } from '@/src/lib/validators';
+  formatCPF,
+  isAdminLoginIdentifier,
+  isValidCPF,
+  onlyDigits,
+} from '@/src/lib/validators';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
 import { ServerConfigModal } from '@/src/components/ServerConfigModal';
 
@@ -32,19 +33,27 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
   const [serverUrlLabel, setServerUrlLabel] = useState(() =>
     getConfiguredServerUrl()
   );
+  const isAndroidApk = isNativeAndroidApp();
 
+  const hasLetters = /[a-zA-ZÀ-ÿ]/.test(cpf);
+  const adminIdentifierMatch = isAdminLoginIdentifier(cpf);
   const rawCpf = onlyDigits(cpf);
   const cpfValid = rawCpf.length === 11 && isValidCPF(rawCpf);
 
   const handleCpfChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCpf(formatCPF(e.target.value));
+    const val = e.target.value;
+    if (/[a-zA-ZÀ-ÿ]/.test(val)) {
+      setCpf(val);
+    } else {
+      setCpf(formatCPF(val));
+    }
     if (error) setError(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cpfValid) {
-      setError('Informe um CPF matematicamente válido.');
+    if (!adminIdentifierMatch && !cpfValid) {
+      setError('Informe um CPF válido ou usuário autorizado.');
       return;
     }
     if (!password.trim()) {
@@ -54,26 +63,14 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
     setLoading(true);
     setError(null);
     try {
-      await onLogin(rawCpf, password);
+      await onLogin(adminIdentifierMatch ? cpf.trim() : rawCpf, password);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'CPF ou senha inválidos.'
+        err instanceof Error ? err.message : 'Usuário/CPF ou senha inválidos.'
       );
     } finally {
       setLoading(false);
     }
-  };
-
-  const fillDemoAdmin = () => {
-    setCpf(formatCPF(MASTER_ADMIN_CPF));
-    setPassword(MASTER_ADMIN_DEFAULT_PASS);
-    setError(null);
-  };
-
-  const fillDemoPromoter = () => {
-    setCpf('987.654.321-00');
-    setPassword('123456');
-    setError(null);
   };
 
   return (
@@ -127,6 +124,25 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
             </p>
           </div>
 
+          {isAndroidApk && !serverUrlLabel && (
+            <button
+              type="button"
+              onClick={() => setServerModalOpen(true)}
+              className="w-full text-left flex items-start gap-2.5 bg-amber-50 border border-amber-300 text-amber-900 p-3 rounded-xl text-xs hover:bg-amber-100/80 transition"
+            >
+              <Server className="w-4 h-4 text-[#F97316] shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">
+                  App Android: conecte ao servidor do PC
+                </div>
+                <div className="text-amber-800 mt-0.5">
+                  Toque aqui para informar o IP local (ex: 192.168.1.100:3000)
+                  e integrar seus registros com o navegador no Windows.
+                </div>
+              </div>
+            </button>
+          )}
+
           {error && (
             <div
               role="alert"
@@ -142,23 +158,23 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
               htmlFor="login-cpf"
               className="block text-sm font-semibold text-slate-700 mb-1.5"
             >
-              CPF
+              CPF ou Usuário
             </label>
             <div className="relative">
               <UserCheck className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 id="login-cpf"
                 type="text"
-                inputMode="numeric"
+                inputMode="text"
                 value={cpf}
                 onChange={handleCpfChange}
-                placeholder="000.000.000-00"
-                maxLength={14}
+                placeholder="000.000.000-00 ou usuário"
+                maxLength={40}
                 autoComplete="username"
-                className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-300 bg-slate-50 text-[#0F172A] font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[#F97316] focus:bg-white transition min-h-[44px]"
+                className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-300 bg-slate-50 text-[#0F172A] font-semibold focus:outline-none focus:ring-2 focus:ring-[#F97316] focus:bg-white transition min-h-[44px]"
               />
             </div>
-            {rawCpf.length === 11 && (
+            {!hasLetters && rawCpf.length === 11 && (
               <p
                 className={`flex items-center gap-1 text-xs mt-1.5 font-semibold ${
                   cpfValid ? 'text-[#10B981]' : 'text-[#EF4444]'
@@ -209,52 +225,20 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
             <span>{loading ? 'Autenticando...' : 'Entrar no ACTION'}</span>
           </button>
 
-          {/* Acessos de Demonstração */}
-          <div className="pt-4 border-t border-slate-200 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-500">
-              Preenchimento rápido para demonstração
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={fillDemoAdmin}
-                className="text-left p-3 rounded-xl border border-slate-200 hover:border-[#0F172A] bg-slate-50 hover:bg-slate-100 transition min-h-[44px]"
-              >
-                <div className="text-xs font-bold text-[#0F172A]">
-                  Admin Master
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  {formatCPF(MASTER_ADMIN_CPF)}
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={fillDemoPromoter}
-                className="text-left p-3 rounded-xl border border-slate-200 hover:border-[#F97316] bg-slate-50 hover:bg-orange-50/50 transition min-h-[44px]"
-              >
-                <div className="text-xs font-bold text-[#F97316]">
-                  Promotor Campo
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  987.654.321-00
-                </div>
-              </button>
-            </div>
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setServerModalOpen(true)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#0F172A] py-1.5"
-              >
-                <Server className="w-3.5 h-3.5 text-[#F97316]" />
-                <span>
-                  Servidor Local:{' '}
-                  <strong className="font-mono">
-                    {serverUrlLabel || 'Automático'}
-                  </strong>
-                </span>
-              </button>
-            </div>
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setServerModalOpen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#0F172A] py-1.5"
+            >
+              <Server className="w-3.5 h-3.5 text-[#F97316]" />
+              <span>
+                Servidor Local:{' '}
+                <strong className="font-mono">
+                  {serverUrlLabel || 'Automático'}
+                </strong>
+              </span>
+            </button>
           </div>
         </form>
       </div>

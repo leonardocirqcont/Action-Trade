@@ -1,6 +1,11 @@
 {
   "name": "ACTION - Trade Marketing & Merchandising",
   "description": "Plataforma operacional para gestão de promotores de merchandising em Pontos de Venda (PDVs), roteiros, pesquisas dinâmicas, check-in GPS e exportação Excel/PowerPoint.",
-  "requestFramePermissions": ["geolocation", "camera"],
-  "majorCapabilities": []
+  "requestFramePermissions": [
+    "geolocation",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

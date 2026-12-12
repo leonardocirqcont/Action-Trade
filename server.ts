@@ -7,7 +7,9 @@ import { createServer as createViteServer } from 'vite';
 
 interface TenantSyncRecord {
   adminVersion: number;
+  visitsVersion: number;
   lastUpdatedAt: string;
+  lastVisitsUpdatedAt: string;
   lastUpdatedSummary: string;
   masterData: {
     users: unknown[];
@@ -42,7 +44,16 @@ function loadStore(): Record<string, TenantSyncRecord> {
   try {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
-      return JSON.parse(raw) as Record<string, TenantSyncRecord>;
+      const parsed = JSON.parse(raw) as Record<string, TenantSyncRecord>;
+      for (const rec of Object.values(parsed)) {
+        if (typeof rec.visitsVersion !== 'number') {
+          rec.visitsVersion = Array.isArray(rec.visits) ? rec.visits.length : 0;
+        }
+        if (typeof rec.lastVisitsUpdatedAt !== 'string') {
+          rec.lastVisitsUpdatedAt = rec.lastUpdatedAt || '';
+        }
+      }
+      return parsed;
     }
   } catch {
     // Ignore corrupt store file and start fresh
@@ -81,7 +92,7 @@ async function startServer() {
   const isDev =
     process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
 
-  // CORS completo para permitir conexão do Android APK (Capacitor WebView) ao servidor local Windows
+  // CORS completo (incluindo Private Network Access) para Android APK e Browser na rede local
   app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -89,6 +100,7 @@ async function startServer() {
       'Access-Control-Allow-Headers',
       'Content-Type, Authorization'
     );
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
     if (req.method === 'OPTIONS') {
       res.sendStatus(204);
       return;
@@ -96,7 +108,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'ACTION Local Sync Server', port: PORT });
@@ -117,14 +129,18 @@ async function startServer() {
     if (!record) {
       res.json({
         adminVersion: 0,
+        visitsVersion: 0,
         lastUpdatedAt: '',
+        lastVisitsUpdatedAt: '',
         lastUpdatedSummary: '',
       });
       return;
     }
     res.json({
       adminVersion: record.adminVersion,
+      visitsVersion: record.visitsVersion || 0,
       lastUpdatedAt: record.lastUpdatedAt,
+      lastVisitsUpdatedAt: record.lastVisitsUpdatedAt || '',
       lastUpdatedSummary: record.lastUpdatedSummary,
     });
   });
@@ -135,7 +151,9 @@ async function startServer() {
     if (!record) {
       res.json({
         adminVersion: 0,
+        visitsVersion: 0,
         lastUpdatedAt: '',
+        lastVisitsUpdatedAt: '',
         lastUpdatedSummary: '',
         masterData: null,
         visits: [],
@@ -169,7 +187,9 @@ async function startServer() {
     const now = new Date().toISOString();
     const nextRecord: TenantSyncRecord = {
       adminVersion: nextVersion,
+      visitsVersion: existing?.visitsVersion || 0,
       lastUpdatedAt: now,
+      lastVisitsUpdatedAt: existing?.lastVisitsUpdatedAt || '',
       lastUpdatedSummary:
         body.summary ||
         existing?.lastUpdatedSummary ||
@@ -202,6 +222,7 @@ async function startServer() {
 
     res.json({
       adminVersion: nextRecord.adminVersion,
+      visitsVersion: nextRecord.visitsVersion,
       lastUpdatedAt: nextRecord.lastUpdatedAt,
       lastUpdatedSummary: nextRecord.lastUpdatedSummary,
     });
@@ -218,9 +239,11 @@ async function startServer() {
     const incomingVisits = Array.isArray(body.visits) ? body.visits : [];
     if (!tenantStore[tenantId]) {
       tenantStore[tenantId] = {
-        adminVersion: 1,
+        adminVersion: 0,
+        visitsVersion: 0,
         lastUpdatedAt: new Date().toISOString(),
-        lastUpdatedSummary: 'Base inicial',
+        lastVisitsUpdatedAt: '',
+        lastUpdatedSummary: 'Aguardando publicação inicial do Administrador',
         masterData: {
           users: [],
           pdvs: [],
@@ -237,17 +260,33 @@ async function startServer() {
       tenantStore[tenantId].visits.map((v) => [v.id, v])
     );
 
+    let changed = false;
     for (const v of incomingVisits) {
       const prev = existingMap.get(v.id);
-      if (!prev || !prev.locked || v.locked) {
-        existingMap.set(v.id, { ...v, synced: true });
+      const nextVisit = { ...v, synced: true };
+      // Visita já bloqueada no servidor permanece imutável; rascunhos e finalizações atualizam em tempo real
+      if (!prev || !prev.locked) {
+        if (JSON.stringify(prev) !== JSON.stringify(nextVisit)) {
+          existingMap.set(v.id, nextVisit);
+          changed = true;
+        }
       }
     }
 
-    tenantStore[tenantId].visits = Array.from(existingMap.values());
-    saveStore(tenantStore);
+    if (changed) {
+      tenantStore[tenantId].visits = Array.from(existingMap.values());
+      tenantStore[tenantId].visitsVersion =
+        (tenantStore[tenantId].visitsVersion || 0) + 1;
+      tenantStore[tenantId].lastVisitsUpdatedAt = new Date().toISOString();
+      saveStore(tenantStore);
+    }
 
-    res.json({ ok: true, count: tenantStore[tenantId].visits.length });
+    res.json({
+      ok: true,
+      count: tenantStore[tenantId].visits.length,
+      visitsVersion: tenantStore[tenantId].visitsVersion,
+      lastVisitsUpdatedAt: tenantStore[tenantId].lastVisitsUpdatedAt,
+    });
   });
 
   const httpServer = http.createServer(app);

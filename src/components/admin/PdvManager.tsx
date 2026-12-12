@@ -9,6 +9,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { formatCNPJ, onlyDigits } from '@/src/lib/validators';
+import { captureCurrentPosition } from '@/src/lib/geolocation';
 import {
   CsvImportExportBar,
   type CsvImportResult,
@@ -86,31 +87,27 @@ export function PdvManager({
     setModalOpen(true);
   };
 
-  const captureCurrentGPS = () => {
-    if (!navigator.geolocation) {
-      setGeoFeedback('Geolocalização não suportada neste dispositivo.');
-      return;
-    }
+  const captureCurrentGPS = async () => {
     setGeoLoading(true);
     setGeoFeedback(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
+    try {
+      const result = await captureCurrentPosition();
+      if (result.ok && result.geo) {
         setForm((prev) => ({
           ...prev,
-          latitude: pos.coords.latitude.toFixed(6),
-          longitude: pos.coords.longitude.toFixed(6),
+          latitude: result.geo!.latitude.toFixed(6),
+          longitude: result.geo!.longitude.toFixed(6),
         }));
         setGeoFeedback('Coordenadas GPS capturadas com sucesso.');
-        setGeoLoading(false);
-      },
-      () => {
+      } else {
         setGeoFeedback(
-          'Permissão de GPS indisponível. Insira as coordenadas manualmente ou busque pelo endereço.'
+          result.message ||
+            'Não foi possível obter o GPS. Insira as coordenadas manualmente ou busque pelo endereço.'
         );
-        setGeoLoading(false);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+      }
+    } finally {
+      setGeoLoading(false);
+    }
   };
 
   const geocodeByAddress = async () => {

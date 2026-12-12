@@ -4,8 +4,9 @@
  * Exemplo para [INSERIR_CPF_ADMIN_AQUI]: '12345678909' (123.456.789-09 - válido matematicamente).
  */
 export const MASTER_ADMIN_CPF = '12345678909';
+export const MASTER_ADMIN_LOGIN = 'Parceirão';
 export const MASTER_ADMIN_DEFAULT_NAME = 'Administrador Master';
-export const MASTER_ADMIN_DEFAULT_PASS = 'admin123';
+export const MASTER_ADMIN_DEFAULT_PASS = 'parceirao2027';
 
 export const APP_COLORS = {
   primary: '#0F172A',

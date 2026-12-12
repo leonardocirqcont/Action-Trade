@@ -7,8 +7,10 @@ import {
   RefreshCw,
   ExternalLink,
   PackageCheck,
+  ScanBarcode,
 } from 'lucide-react';
 import { SignaturePad } from '@/src/components/promoter/SignaturePad';
+import { BarcodeScannerModal } from '@/src/components/promoter/BarcodeScannerModal';
 import {
   buildOrderSuggestionPdfBlob,
   shareFileViaWhatsApp,
@@ -39,6 +41,10 @@ export function OrderSuggestionPanel({
   onUpdateOrderSuggestion,
 }: OrderSuggestionPanelProps) {
   const [showAllSuppliers, setShowAllSuppliers] = useState(!visit.supplierId);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [highlightedProductId, setHighlightedProductId] = useState<
+    string | null
+  >(null);
   const [shareResult, setShareResult] = useState<WhatsAppShareResult | null>(
     null
   );
@@ -76,6 +82,10 @@ export function OrderSuggestionPanel({
           : p.minStock;
       const hasClientCustomTarget = Boolean(clientTarget);
 
+      const scannedEntry = visit.productEntries?.find(
+        (e) => e.productId === p.id
+      );
+
       const existing = visit.orderSuggestion?.items.find(
         (i) => i.productId === p.id
       );
@@ -95,7 +105,9 @@ export function OrderSuggestionPanel({
       }
 
       const sup = suppliers.find((s) => s.id === p.supplierId);
-      const collected = defaultCollectedFromSurvey;
+      const collected = scannedEntry
+        ? scannedEntry.stockGondola + scannedEntry.stockDeposito
+        : defaultCollectedFromSurvey;
       const suggested = Math.max(0, effectiveIdealStock - collected);
 
       return {
@@ -134,6 +146,7 @@ export function OrderSuggestionPanel({
     visit.supplierId,
     visit.pdvId,
     visit.orderSuggestion,
+    visit.productEntries,
     products,
     suppliers,
     isLocked,
@@ -145,7 +158,10 @@ export function OrderSuggestionPanel({
     const mergedItems = buildInitialItems(false);
     const next: OrderSuggestion = {
       ...currentSuggestion,
-      items: currentSuggestion.items.length > 0 ? currentSuggestion.items : mergedItems,
+      items:
+        visit.orderSuggestion && visit.orderSuggestion.items.length > 0
+          ? visit.orderSuggestion.items
+          : mergedItems,
       ...patch,
     };
     await onUpdateOrderSuggestion(next);
@@ -177,11 +193,19 @@ export function OrderSuggestionPanel({
 
   const handleRecalculateFromStock = async () => {
     if (isLocked) return;
-    const recalculated = buildInitialItems(false).map((item) => ({
-      ...item,
-      collectedStock: defaultCollectedFromSurvey,
-      suggestedQty: Math.max(0, item.idealStock - defaultCollectedFromSurvey),
-    }));
+    const recalculated = buildInitialItems(false).map((item) => {
+      const scannedEntry = visit.productEntries?.find(
+        (e) => e.productId === item.productId
+      );
+      const stock = scannedEntry
+        ? scannedEntry.stockGondola + scannedEntry.stockDeposito
+        : defaultCollectedFromSurvey;
+      return {
+        ...item,
+        collectedStock: stock,
+        suggestedQty: Math.max(0, item.idealStock - stock),
+      };
+    });
     await persistSuggestion({ items: recalculated });
   };
 
@@ -257,6 +281,16 @@ export function OrderSuggestionPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!isLocked && (
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-bold"
+              >
+                <ScanBarcode className="w-3.5 h-3.5" />
+                <span>Ler Código de Barras</span>
+              </button>
+            )}
             {visit.supplierId && (
               <button
                 type="button"
@@ -312,13 +346,28 @@ export function OrderSuggestionPanel({
         </div>
       ) : (
         <div className="space-y-3">
-          {displayedItems.map((item) => {
+          {(highlightedProductId
+            ? [
+                ...displayedItems.filter(
+                  (i) => i.productId === highlightedProductId
+                ),
+                ...displayedItems.filter(
+                  (i) => i.productId !== highlightedProductId
+                ),
+              ]
+            : displayedItems
+          ).map((item) => {
             const isCritical = item.collectedStock <= item.minStock;
+            const isHighlighted = item.productId === highlightedProductId;
             return (
               <div
                 key={item.productId}
                 className={`bg-white rounded-2xl border p-4 space-y-3 ${
-                  isCritical ? 'border-amber-300' : 'border-slate-200'
+                  isHighlighted
+                    ? 'border-[#F97316] ring-2 ring-orange-200'
+                    : isCritical
+                    ? 'border-amber-300'
+                    : 'border-slate-200'
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -516,6 +565,28 @@ export function OrderSuggestionPanel({
           </div>
         )}
       </div>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        products={products}
+        allowUnregistered={false}
+        title="Identificar Produto (Sugestão de Pedido)"
+        subtitle="Leia o código de barras para localizar o produto e informar o estoque"
+        onClose={() => setScannerOpen(false)}
+        onDetected={(_code, matched) => {
+          setScannerOpen(false);
+          if (matched) {
+            if (
+              visit.supplierId &&
+              matched.supplierId !== visit.supplierId &&
+              !showAllSuppliers
+            ) {
+              setShowAllSuppliers(true);
+            }
+            setHighlightedProductId(matched.id);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -2,8 +2,13 @@ import {
   MASTER_ADMIN_CPF,
   MASTER_ADMIN_DEFAULT_NAME,
   MASTER_ADMIN_DEFAULT_PASS,
+  MASTER_ADMIN_LOGIN,
 } from '@/src/config/constants';
-import { getTodayISO, onlyDigits } from '@/src/lib/validators';
+import {
+  getTodayISO,
+  isAdminLoginIdentifier,
+  onlyDigits,
+} from '@/src/lib/validators';
 import type {
   AdminSyncMeta,
   PDV,
@@ -80,6 +85,20 @@ function getApiBaseUrl(): string {
   return getConfiguredServerUrl();
 }
 
+export function isNativeAndroidApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } })
+    .Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  if (window.location.protocol === 'capacitor:') return true;
+  return (
+    window.location.hostname === 'localhost' &&
+    !window.location.port &&
+    typeof navigator !== 'undefined' &&
+    /Android/i.test(navigator.userAgent)
+  );
+}
+
 export interface ServerConnectionTestResult {
   ok: boolean;
   targetUrl: string;
@@ -147,6 +166,27 @@ function promoterSyncKey(tenantId: string, promoterId: string) {
 
 function adminLastSyncKey(tenantId: string) {
   return `action_admin_last_sync_${tenantId}`;
+}
+
+function visitsVersionKey(tenantId: string) {
+  return `action_visits_sync_version_${tenantId}`;
+}
+
+function getLocalVisitsVersion(tenantId: string): number {
+  try {
+    const raw = localStorage.getItem(visitsVersionKey(tenantId));
+    return raw ? Number(raw) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveLocalVisitsVersion(tenantId: string, version: number) {
+  try {
+    localStorage.setItem(visitsVersionKey(tenantId), String(version));
+  } catch {
+    // Ignore storage error
+  }
 }
 
 export function getLocalAdminMeta(tenantId: string): AdminSyncMeta {
@@ -372,6 +412,54 @@ export async function queueSync(
 }
 
 let pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let visitPushTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function pushVisitsToServer(tenantId: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  const apiBase = getApiBaseUrl();
+
+  try {
+    const allVisits = await getAllFromStore<VisitExecution>(STORES.visits);
+    const tenantVisits = allVisits.filter((v) => v.tenantId === tenantId);
+    if (tenantVisits.length === 0) return true;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`${apiBase}/api/sync/${tenantId}/promoter-push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({ visits: tenantVisits }),
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      visitsVersion?: number;
+    };
+    if (typeof data.visitsVersion === 'number') {
+      saveLocalVisitsVersion(tenantId, data.visitsVersion);
+    }
+
+    const pushedIds = new Set(tenantVisits.map((v) => v.id));
+    for (const v of tenantVisits) {
+      if (!v.synced) {
+        await putInStore(STORES.visits, { ...v, synced: true });
+      }
+    }
+    const queue = await getAllFromStore<SyncQueueItem>(STORES.syncQueue);
+    for (const q of queue) {
+      if (q.entity === 'visit' && pushedIds.has(q.payloadId)) {
+        await deleteFromStore(STORES.syncQueue, q.id);
+      }
+    }
+    broadcastSyncUpdate(tenantId);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function pushAdminSnapshotToServer(
   tenantId: string,
@@ -456,17 +544,17 @@ export async function ensureSeedData(): Promise<void> {
   const tenantId = onlyDigits(MASTER_ADMIN_CPF);
   const existingUsers = await getAllFromStore<UserProfile>(STORES.users);
 
-  const hasAdmin = existingUsers.some(
-    (u) => u.cpf === tenantId && u.role === 'admin'
+  const existingAdmin = existingUsers.find(
+    (u) => u.role === 'admin' && u.tenantId === tenantId
   );
 
-  if (!hasAdmin) {
+  if (!existingAdmin) {
     const adminUser: UserProfile = {
       id: `user_admin_${tenantId}`,
       tenantId,
       role: 'admin',
       name: MASTER_ADMIN_DEFAULT_NAME,
-      cpf: tenantId,
+      cpf: MASTER_ADMIN_LOGIN,
       password: MASTER_ADMIN_DEFAULT_PASS,
       phone: '(11) 99999-0000',
       region: 'Matriz / Nacional',
@@ -474,6 +562,15 @@ export async function ensureSeedData(): Promise<void> {
       createdAt: new Date().toISOString(),
     };
     await putInStore(STORES.users, adminUser);
+  } else if (
+    existingAdmin.cpf !== MASTER_ADMIN_LOGIN ||
+    existingAdmin.password !== MASTER_ADMIN_DEFAULT_PASS
+  ) {
+    await putInStore(STORES.users, {
+      ...existingAdmin,
+      cpf: MASTER_ADMIN_LOGIN,
+      password: MASTER_ADMIN_DEFAULT_PASS,
+    });
   }
 
   // Seed Fornecedores e Produtos caso ainda não existam
@@ -766,6 +863,7 @@ async function pullSnapshotFromServer(
     if (!res.ok) return null;
     const data = (await res.json()) as {
       adminVersion: number;
+      visitsVersion?: number;
       lastUpdatedAt: string;
       lastUpdatedSummary: string;
       masterData: {
@@ -779,7 +877,12 @@ async function pullSnapshotFromServer(
       visits: VisitExecution[];
     };
 
-    if (data.adminVersion > 0 && data.masterData) {
+    if (
+      data.adminVersion > 0 &&
+      data.masterData &&
+      Array.isArray(data.masterData.users) &&
+      data.masterData.users.length > 0
+    ) {
       await Promise.all([
         replaceTenantStoreItems(STORES.users, tenantId, data.masterData.users),
         replaceTenantStoreItems(STORES.pdvs, tenantId, data.masterData.pdvs),
@@ -804,15 +907,18 @@ async function pullSnapshotFromServer(
           data.masterData.routes
         ),
       ]);
+    }
 
+    if (Array.isArray(data.visits) && data.visits.length > 0) {
       const localVisits = await getAllFromStore<VisitExecution>(STORES.visits);
       const mergedMap = new Map<string, VisitExecution>();
       for (const lv of localVisits) {
         if (lv.tenantId === tenantId) mergedMap.set(lv.id, lv);
       }
-      for (const sv of data.visits || []) {
+      for (const sv of data.visits) {
         const prev = mergedMap.get(sv.id);
-        if (!prev || (!prev.locked && sv.locked) || (prev.synced && sv.locked)) {
+        // Aceita visita do servidor se não existir localmente ou se a local já estiver sincronizada / desbloqueada
+        if (!prev || (!prev.locked && sv.locked) || prev.synced) {
           mergedMap.set(sv.id, { ...sv, synced: true });
         }
       }
@@ -821,7 +927,13 @@ async function pullSnapshotFromServer(
         tenantId,
         Array.from(mergedMap.values())
       );
+    }
 
+    if (typeof data.visitsVersion === 'number') {
+      saveLocalVisitsVersion(tenantId, data.visitsVersion);
+    }
+
+    if (data.adminVersion > 0) {
       const meta: AdminSyncMeta = {
         tenantId,
         adminVersion: data.adminVersion,
@@ -831,7 +943,8 @@ async function pullSnapshotFromServer(
       saveLocalAdminMeta(meta);
       return meta;
     }
-    return null;
+
+    return getLocalAdminMeta(tenantId);
   } catch {
     return null;
   }
@@ -873,11 +986,45 @@ export const dbService = {
 
   async authenticate(cpfInput: string, password: string): Promise<UserProfile | null> {
     await ensureSeedData();
-    const cpf = onlyDigits(cpfInput);
     const masterCpf = onlyDigits(MASTER_ADMIN_CPF);
 
+    if (isAdminLoginIdentifier(cpfInput)) {
+      if (password !== MASTER_ADMIN_DEFAULT_PASS) return null;
+      const users = await getAllFromStore<UserProfile>(STORES.users);
+      const existingAdmin = users.find(
+        (u) => u.role === 'admin' && u.tenantId === masterCpf
+      );
+      if (existingAdmin) {
+        if (!existingAdmin.active) {
+          throw new Error('Usuário inativo. Contate o Administrador Master.');
+        }
+        return {
+          ...existingAdmin,
+          cpf: MASTER_ADMIN_LOGIN,
+          password: MASTER_ADMIN_DEFAULT_PASS,
+        };
+      }
+      const adminUser: UserProfile = {
+        id: `user_admin_${masterCpf}`,
+        tenantId: masterCpf,
+        role: 'admin',
+        name: MASTER_ADMIN_DEFAULT_NAME,
+        cpf: MASTER_ADMIN_LOGIN,
+        password: MASTER_ADMIN_DEFAULT_PASS,
+        phone: '(11) 99999-0000',
+        region: 'Matriz / Master',
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      await putInStore(STORES.users, adminUser);
+      return adminUser;
+    }
+
+    const cpf = onlyDigits(cpfInput);
+    if (!cpf) return null;
+
     let users = await getAllFromStore<UserProfile>(STORES.users);
-    let found = users.find((u) => u.cpf === cpf);
+    let found = users.find((u) => u.role !== 'admin' && u.cpf === cpf);
 
     // Se o usuário ainda não existe localmente ou teve senha alterada pelo Admin no servidor local, atualiza do servidor
     if (
@@ -886,24 +1033,7 @@ export const dbService = {
     ) {
       await pullSnapshotFromServer(masterCpf);
       users = await getAllFromStore<UserProfile>(STORES.users);
-      found = users.find((u) => u.cpf === cpf);
-    }
-
-    if (!found && cpf === masterCpf) {
-      const adminUser: UserProfile = {
-        id: `user_admin_${masterCpf}`,
-        tenantId: masterCpf,
-        role: 'admin',
-        name: MASTER_ADMIN_DEFAULT_NAME,
-        cpf: masterCpf,
-        password: password || MASTER_ADMIN_DEFAULT_PASS,
-        phone: '',
-        region: 'Matriz / Master',
-        active: true,
-        createdAt: new Date().toISOString(),
-      };
-      await putInStore(STORES.users, adminUser);
-      return adminUser;
+      found = users.find((u) => u.role !== 'admin' && u.cpf === cpf);
     }
 
     if (!found) return null;
@@ -1016,6 +1146,18 @@ export const dbService = {
   async saveVisit(visit: VisitExecution) {
     await putInStore(STORES.visits, visit);
     await queueSync('visit', 'upsert', visit.id);
+
+    // Envia automaticamente ao servidor quando online (imediato ao finalizar, leve debounce durante rascunhos)
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      if (visitPushTimer) clearTimeout(visitPushTimer);
+      if (visit.locked) {
+        await pushVisitsToServer(visit.tenantId);
+      } else {
+        visitPushTimer = setTimeout(() => {
+          void pushVisitsToServer(visit.tenantId);
+        }, 350);
+      }
+    }
   },
 
   async checkSyncStatus(
@@ -1023,9 +1165,24 @@ export const dbService = {
     user: UserProfile
   ): Promise<SyncStatusSummary> {
     let localMeta = getLocalAdminMeta(tenantId);
+    const localVisitsVersion = getLocalVisitsVersion(tenantId);
     let adminPulledFromServer = false;
+    let visitsUpdatedFromServer = false;
 
     if (typeof navigator === 'undefined' || navigator.onLine) {
+      // Se houver visitas locais ainda não sincronizadas (ex: coletadas offline no APK), envia assim que houver conexão
+      if (user.role === 'promoter') {
+        const allLocalVisits = await getAllFromStore<VisitExecution>(
+          STORES.visits
+        );
+        const hasPendingVisits = allLocalVisits.some(
+          (v) => v.tenantId === tenantId && !v.synced
+        );
+        if (hasPendingVisits) {
+          await pushVisitsToServer(tenantId);
+        }
+      }
+
       const apiBase = getApiBaseUrl();
       try {
         const controller = new AbortController();
@@ -1038,17 +1195,23 @@ export const dbService = {
         if (res.ok) {
           const serverMeta = (await res.json()) as {
             adminVersion: number;
+            visitsVersion?: number;
             lastUpdatedAt: string;
             lastUpdatedSummary: string;
           };
-          if (serverMeta.adminVersion > localMeta.adminVersion) {
+          const serverVisitsVersion = serverMeta.visitsVersion || 0;
+          const hasAdminUpdate = serverMeta.adminVersion > localMeta.adminVersion;
+          const hasVisitsUpdate = serverVisitsVersion > localVisitsVersion;
+
+          if (hasAdminUpdate || (user.role === 'admin' && hasVisitsUpdate)) {
             if (user.role === 'admin') {
               const pulled = await pullSnapshotFromServer(tenantId);
               if (pulled) {
                 localMeta = pulled;
-                adminPulledFromServer = true;
+                adminPulledFromServer = hasAdminUpdate;
+                visitsUpdatedFromServer = hasVisitsUpdate;
               }
-            } else {
+            } else if (hasAdminUpdate) {
               localMeta = {
                 tenantId,
                 adminVersion: serverMeta.adminVersion,
@@ -1059,11 +1222,13 @@ export const dbService = {
               };
               saveLocalAdminMeta(localMeta);
             }
-          } else if (
+          }
+
+          if (
             user.role === 'admin' &&
             localMeta.adminVersion > serverMeta.adminVersion
           ) {
-            void pushAdminSnapshotToServer(
+            await pushAdminSnapshotToServer(
               tenantId,
               localMeta.lastUpdatedSummary,
               false
@@ -1105,6 +1270,7 @@ export const dbService = {
       syncedAdminVersion: localMeta.adminVersion,
       syncRequired: false,
       adminPulledFromServer,
+      visitsUpdatedFromServer,
       lastUpdatedAt: localMeta.lastUpdatedAt,
       lastUpdatedSummary: localMeta.lastUpdatedSummary,
       lastSyncedAt: adminLastSync,
@@ -1121,26 +1287,9 @@ export const dbService = {
       );
     }
 
-    const apiBase = getApiBaseUrl();
-
     if (user.role === 'promoter') {
       // 1. Envia visitas locais pendentes do promotor para o servidor
-      const visits = await getAllFromStore<VisitExecution>(STORES.visits);
-      const tenantVisits = visits.filter((v) => v.tenantId === tenantId);
-
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        await fetch(`${apiBase}/api/sync/${tenantId}/promoter-push`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({ visits: tenantVisits }),
-        });
-        clearTimeout(timeoutId);
-      } catch {
-        // Fallback local offline-first se servidor não estiver acessível
-      }
+      await pushVisitsToServer(tenantId);
 
       // 2. Baixa última versão dos cadastros/roteiros/pesquisas publicados pelo Admin
       await pullSnapshotFromServer(tenantId);

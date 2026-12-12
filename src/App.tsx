@@ -75,10 +75,12 @@ export default function App() {
   const refreshSyncStatus = useCallback(
     async (user: UserProfile) => {
       const status = await dbService.checkSyncStatus(user.tenantId, user);
-      if (status.adminPulledFromServer) {
+      if (status.adminPulledFromServer || status.visitsUpdatedFromServer) {
         await loadTenantData(user.tenantId);
         setSyncFeedback(
-          `Painel atualizado a partir do servidor local (v${status.latestAdminVersion}).`
+          status.visitsUpdatedFromServer && !status.adminPulledFromServer
+            ? 'Novos dados de campo sincronizados do servidor local.'
+            : `Painel atualizado a partir do servidor local (v${status.latestAdminVersion}).`
         );
         setTimeout(() => setSyncFeedback(null), 4000);
       }
@@ -135,9 +137,12 @@ export default function App() {
   useEffect(() => {
     ensureSeedData()
       .then(async () => {
-        const savedUser = sessionStorage.getItem('action_session_user');
+        const savedUser =
+          localStorage.getItem('action_session_user') ||
+          sessionStorage.getItem('action_session_user');
         if (savedUser) {
           const parsed: UserProfile = JSON.parse(savedUser);
+          localStorage.setItem('action_session_user', savedUser);
           setCurrentUser(parsed);
           setActiveTab(parsed.role === 'admin' ? 'dashboard' : 'today_route');
           await loadTenantData(parsed.tenantId);
@@ -180,6 +185,7 @@ export default function App() {
     if (!user) {
       throw new Error('CPF não encontrado ou senha incorreta.');
     }
+    localStorage.setItem('action_session_user', JSON.stringify(user));
     sessionStorage.setItem('action_session_user', JSON.stringify(user));
     setCurrentUser(user);
     setActiveTab(user.role === 'admin' ? 'dashboard' : 'today_route');
@@ -189,6 +195,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    localStorage.removeItem('action_session_user');
     sessionStorage.removeItem('action_session_user');
     setCurrentUser(null);
     setActiveVisit(null);
@@ -362,12 +369,22 @@ export default function App() {
           visit={activeVisit}
           survey={
             surveys.find((s) => s.id === activeVisit.surveyTemplateId) ||
-            surveys[0]
+            surveys[0] || {
+              id: activeVisit.surveyTemplateId,
+              tenantId: activeVisit.tenantId,
+              title: activeVisit.surveyTitle,
+              description: '',
+              surveyCategory: activeVisit.surveyCategory,
+              fields: [],
+              linkedPdvIds: [],
+              createdAt: activeVisit.date,
+            }
           }
           products={products}
           suppliers={suppliers}
           onSaveDraft={async (updated) => {
             await dbService.saveVisit(updated);
+            setActiveVisit(updated);
             await loadTenantData(currentUser.tenantId);
           }}
           onFinalizeAndLock={async (finalized) => {

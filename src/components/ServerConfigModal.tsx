@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   getConfiguredServerUrl,
+  isNativeAndroidApp,
   setConfiguredServerUrl,
   testServerConnection,
   type ServerConnectionTestResult,
@@ -33,17 +34,22 @@ export function ServerConfigModal({
   const [testResult, setTestResult] =
     useState<ServerConnectionTestResult | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const isAndroidApk = isNativeAndroidApp();
 
   useEffect(() => {
     if (!open) return;
     const current = getConfiguredServerUrl();
     setUrlInput(current);
     setTestResult(null);
+    if (isAndroidApk && !current) {
+      setTesting(false);
+      return;
+    }
     setTesting(true);
     testServerConnection(current)
       .then((res) => setTestResult(res))
       .finally(() => setTesting(false));
-  }, [open]);
+  }, [open, isAndroidApk]);
 
   if (!open) return null;
 
@@ -112,10 +118,16 @@ export function ServerConfigModal({
 
         <form onSubmit={handleSave} className="p-5 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+            <div
+              className={`rounded-xl border p-3 space-y-1 ${
+                !isAndroidApk
+                  ? 'border-[#F97316] bg-orange-50/40'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
               <div className="font-bold text-[#0F172A] flex items-center gap-1.5">
                 <Monitor className="w-4 h-4 text-[#F97316]" />
-                <span>Browser no Windows</span>
+                <span>Browser no PC {!isAndroidApk && '(Atual)'}</span>
               </div>
               <p className="text-slate-600 leading-relaxed">
                 Deixe em branco (automático) ao acessar direto pelo servidor
@@ -124,31 +136,51 @@ export function ServerConfigModal({
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+            <div
+              className={`rounded-xl border p-3 space-y-1 ${
+                isAndroidApk
+                  ? 'border-[#10B981] bg-emerald-50/50'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
               <div className="font-bold text-[#0F172A] flex items-center gap-1.5">
                 <Smartphone className="w-4 h-4 text-[#10B981]" />
-                <span>APK no Android</span>
+                <span>App / APK Android {isAndroidApk && '(Atual)'}</span>
               </div>
               <p className="text-slate-600 leading-relaxed">
-                Informe o IP do servidor Windows na rede Wi-Fi (ex:{' '}
+                Informe o IP do servidor do PC na rede Wi-Fi (ex:{' '}
                 <span className="font-mono">http://192.168.1.100:3000</span>).
               </p>
             </div>
           </div>
+
+          {isAndroidApk && !urlInput && !testResult && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              Abra o painel no navegador do PC, clique em{' '}
+              <strong>Servidor</strong> no topo e copie um dos endereços de rede
+              local exibidos para colar abaixo.
+            </div>
+          )}
 
           <div>
             <label
               htmlFor="server-url-input"
               className="block text-xs font-bold text-slate-700 mb-1.5"
             >
-              Endereço do Servidor Local (opcional no Windows)
+              {isAndroidApk
+                ? 'IP / Endereço do Servidor no PC (obrigatório no APK)'
+                : 'Endereço do Servidor Local (opcional no navegador do PC)'}
             </label>
             <input
               id="server-url-input"
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="Automático (ou ex: http://192.168.1.100:3000)"
+              placeholder={
+                isAndroidApk
+                  ? 'Ex: http://192.168.1.100:3000'
+                  : 'Automático (ou ex: http://192.168.1.100:3000)'
+              }
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono bg-white focus:outline-none focus:ring-2 focus:ring-[#F97316] min-h-[44px]"
             />
           </div>

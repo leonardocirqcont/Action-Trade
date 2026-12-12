@@ -90,6 +90,8 @@ export interface SurveyTemplate {
   tenantId: string;
   supplierId?: string;
   supplierName?: string;
+  surveyCategory?: 'standard' | 'competitor';
+  enableBarcodeProductScan?: boolean;
   title: string;
   description: string;
   fields: SurveyField[];
@@ -137,6 +139,35 @@ export interface SurveyResponseValue {
   value: string | number | boolean | null;
 }
 
+export interface ProductSurveyEntry {
+  id: string;
+  productId: string;
+  sku: string;
+  erpCode?: string;
+  ean: string;
+  productName: string;
+  supplierName?: string;
+  unit: string;
+  scannedAt: string;
+  stockGondola: number;
+  stockDeposito: number;
+  expiryDate?: string;
+  responses: SurveyResponseValue[];
+}
+
+export interface CompetitorSurveyEntry {
+  id: string;
+  ean: string;
+  matchedProductId?: string;
+  productName: string;
+  brandOrCompetitor?: string;
+  price: number;
+  hasExtraPoint: boolean;
+  extraPointLocation?: string;
+  photoDataUrl?: string;
+  capturedAt: string;
+}
+
 export interface OrderSuggestionItem {
   productId: string;
   sku: string;
@@ -173,6 +204,7 @@ export interface VisitExecution {
   pdvChain: string;
   pdvCityState: string;
   pdvCnpj: string;
+  pdvToleranceMeters?: number;
   date: string; // YYYY-MM-DD
   order: number;
   status: VisitStatus;
@@ -186,10 +218,13 @@ export interface VisitExecution {
   durationMinutes?: number;
   surveyTemplateId: string;
   surveyTitle: string;
+  surveyCategory?: 'standard' | 'competitor';
   supplierId?: string;
   supplierName?: string;
   responses: SurveyResponseValue[];
   photos: PhotoEvidence[];
+  productEntries?: ProductSurveyEntry[];
+  competitorEntries?: CompetitorSurveyEntry[];
   orderSuggestion?: OrderSuggestion;
   synced: boolean;
 }
@@ -228,6 +263,7 @@ export interface SyncStatusSummary {
   syncedAdminVersion: number;
   syncRequired: boolean;
   adminPulledFromServer?: boolean;
+  visitsUpdatedFromServer?: boolean;
   lastUpdatedAt: string;
   lastUpdatedSummary: string;
   lastSyncedAt?: string;

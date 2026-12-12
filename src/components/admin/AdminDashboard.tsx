@@ -7,7 +7,6 @@ import {
   MapPin,
   Eye,
   Lock,
-  ExternalLink,
   X,
   FileDown,
 } from 'lucide-react';
@@ -227,14 +226,13 @@ export function AdminDashboard({
                         {visit.checkInGeo.latitude.toFixed(5)},{' '}
                         {visit.checkInGeo.longitude.toFixed(5)}
                       </span>
-                      <a
-                        href={`https://www.google.com/maps?q=${visit.checkInGeo.latitude},${visit.checkInGeo.longitude}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => setAuditVisit(visit)}
                         className="inline-flex items-center gap-1 font-sans text-[#F97316] font-semibold hover:underline"
                       >
-                        Abrir Mapa <ExternalLink className="w-3 h-3" />
-                      </a>
+                        Ver no Mapa
+                      </button>
                     </div>
                   )}
                 </div>
@@ -319,28 +317,107 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div>
-                <h4 className="font-bold text-sm text-[#0F172A] mb-2">
-                  Respostas da Pesquisa ({auditVisit.surveyTitle})
-                </h4>
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
-                  {auditVisit.responses.map((r) => (
-                    <div
-                      key={r.fieldId}
-                      className="px-3.5 py-2.5 flex justify-between gap-4 text-sm"
-                    >
-                      <span className="text-slate-600">{r.fieldLabel}</span>
-                      <span className="font-bold text-[#0F172A] text-right tabular-nums">
-                        {typeof r.value === 'boolean'
-                          ? r.value
-                            ? 'Sim'
-                            : 'Não'
-                          : String(r.value ?? '-')}
-                      </span>
-                    </div>
-                  ))}
+              {auditVisit.responses.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-sm text-[#0F172A] mb-2">
+                    Respostas da Pesquisa ({auditVisit.surveyTitle})
+                  </h4>
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                    {auditVisit.responses.map((r) => (
+                      <div
+                        key={r.fieldId}
+                        className="px-3.5 py-2.5 flex justify-between gap-4 text-sm"
+                      >
+                        <span className="text-slate-600">{r.fieldLabel}</span>
+                        <span className="font-bold text-[#0F172A] text-right tabular-nums">
+                          {typeof r.value === 'boolean'
+                            ? r.value
+                              ? 'Sim'
+                              : 'Não'
+                            : String(r.value ?? '-')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {(auditVisit.productEntries || []).length > 0 && (
+                <div>
+                  <h4 className="font-bold text-sm text-[#0F172A] mb-2">
+                    Produtos Lidos via Código de Barras (
+                    {auditVisit.productEntries!.length})
+                  </h4>
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl text-xs">
+                    {auditVisit.productEntries!.map((pe) => (
+                      <div
+                        key={pe.id}
+                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-[#0F172A]">
+                            {pe.productName}
+                          </div>
+                          <div className="font-mono text-slate-500">
+                            EAN: {pe.ean || '-'} · SKU: {pe.sku}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono">
+                          <div className="font-bold text-[#0F172A]">
+                            Gôndola: {pe.stockGondola} · Dep: {pe.stockDeposito}
+                          </div>
+                          {pe.expiryDate && (
+                            <div className="text-slate-600">
+                              Validade: {formatDateBR(pe.expiryDate)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(auditVisit.competitorEntries || []).length > 0 && (
+                <div>
+                  <h4 className="font-bold text-sm text-[#0F172A] mb-2">
+                    Itens de Concorrência (
+                    {auditVisit.competitorEntries!.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {auditVisit.competitorEntries!.map((ce) => (
+                      <div
+                        key={ce.id}
+                        className="p-3 border border-slate-200 rounded-xl flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono text-slate-500">
+                            EAN: {ce.ean}
+                          </div>
+                          <div className="font-bold text-[#0F172A] text-sm">
+                            {ce.productName}
+                          </div>
+                          <div className="font-mono font-bold text-[#0F172A] mt-0.5">
+                            R$ {ce.price.toFixed(2).replace('.', ',')} · Ponto
+                            Extra: {ce.hasExtraPoint ? 'Sim' : 'Não'}
+                            {ce.extraPointLocation
+                              ? ` (${ce.extraPointLocation})`
+                              : ''}
+                          </div>
+                        </div>
+                        {ce.photoDataUrl && (
+                          <img
+                            src={ce.photoDataUrl}
+                            alt={ce.productName}
+                            referrerPolicy="no-referrer"
+                            className="w-16 h-16 rounded-lg object-cover border border-slate-200 shrink-0"
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {auditVisit.orderSuggestion && (
                 <div className="space-y-3 pt-2 border-t border-slate-200">

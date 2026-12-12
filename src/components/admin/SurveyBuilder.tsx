@@ -6,6 +6,7 @@ import {
   Camera,
   AlertCircle,
   Building2,
+  Tags,
 } from 'lucide-react';
 import { onlyDigits } from '@/src/lib/validators';
 import {
@@ -49,6 +50,7 @@ export function SurveyBuilder({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
+  const [surveyCategory, setSurveyCategory] = useState<'standard' | 'competitor'>('standard');
   const [linkedPdvIds, setLinkedPdvIds] = useState<string[]>([]);
   const [fields, setFields] = useState<SurveyField[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
@@ -93,11 +95,27 @@ export function SurveyBuilder({
     );
   };
 
+  const applyCompetitorPreset = () => {
+    setSurveyCategory('competitor');
+    if (!title.trim()) {
+      setTitle('Pesquisa de Concorrência no PDV');
+    }
+    if (!description.trim()) {
+      setDescription(
+        'Ler código de barras do produto, informar preço, ponto extra e tirar foto da execução em loja.'
+      );
+    }
+    setFormError(null);
+  };
+
   const handleSaveTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || fields.length === 0) {
+    if (
+      !title.trim() ||
+      (surveyCategory !== 'competitor' && fields.length === 0)
+    ) {
       setFormError(
-        'Informe um título e adicione ao menos 1 campo ao modelo de pesquisa.'
+        'Informe um título e adicione ao menos 1 campo ao modelo de pesquisa (ou selecione Pesquisa de Concorrência).'
       );
       return;
     }
@@ -108,6 +126,8 @@ export function SurveyBuilder({
       tenantId,
       supplierId: selectedSup?.id,
       supplierName: selectedSup?.name,
+      surveyCategory,
+      enableBarcodeProductScan: true,
       title: title.trim(),
       description: description.trim(),
       linkedPdvIds,
@@ -116,6 +136,7 @@ export function SurveyBuilder({
     });
     setTitle('');
     setDescription('');
+    setSurveyCategory('standard');
     setLinkedPdvIds([]);
     setFields([]);
   };
@@ -171,12 +192,19 @@ export function SurveyBuilder({
       const required = reqStr === 'SIM' || reqStr === 'TRUE' || reqStr === '1';
       const extra = (r['opcoes_ou_categoria'] || '').trim();
 
+      const rawCategory = (r['tipo_categoria'] || '').trim().toLowerCase();
+      const importedCategory: 'standard' | 'competitor' =
+        rawCategory === 'concorrencia' || rawCategory === 'competitor'
+          ? 'competitor'
+          : 'standard';
+
       const key = surveyTitle.toLowerCase();
       const group = grouped.get(key) || {
         title: surveyTitle,
         description: (r['descricao'] || '').trim(),
         supplier: matchedSup,
-        fields: [],
+        category: importedCategory,
+        fields: [] as SurveyField[],
       };
 
       group.fields.push({
@@ -204,6 +232,8 @@ export function SurveyBuilder({
         tenantId,
         supplierId: grp.supplier?.id,
         supplierName: grp.supplier?.name,
+        surveyCategory: (grp as { category?: 'standard' | 'competitor' }).category || 'standard',
+        enableBarcodeProductScan: true,
         title: grp.title,
         description: grp.description,
         linkedPdvIds: pdvs.map((p) => p.id),
@@ -271,9 +301,19 @@ export function SurveyBuilder({
         onSubmit={handleSaveTemplate}
         className="bg-white rounded-2xl border border-slate-200 p-5 space-y-5"
       >
-        <h2 className="font-bold text-base text-[#0F172A]">
-          Novo Modelo de Pesquisa Personalizada
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-bold text-base text-[#0F172A]">
+            Novo Modelo de Pesquisa Personalizada
+          </h2>
+          <button
+            type="button"
+            onClick={applyCompetitorPreset}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+          >
+            <Tags className="w-3.5 h-3.5 text-[#F97316]" />
+            <span>Carregar Modelo: Pesquisa de Concorrência</span>
+          </button>
+        </div>
 
         {formError && (
           <div className="flex items-center gap-2 text-xs font-bold text-[#EF4444] bg-red-50 border border-red-200 p-3 rounded-xl">
@@ -282,7 +322,22 @@ export function SurveyBuilder({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Modo / Tipo de Pesquisa
+            </label>
+            <select
+              value={surveyCategory}
+              onChange={(e) =>
+                setSurveyCategory(e.target.value as 'standard' | 'competitor')
+              }
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white min-h-[44px]"
+            >
+              <option value="standard">Padrão (Loja, Estoque e Código de Barras)</option>
+              <option value="competitor">Pesquisa de Concorrência (EAN + Preço + Ponto Extra + Foto)</option>
+            </select>
+          </div>
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">
               Fornecedor Personalizado
@@ -521,12 +576,20 @@ export function SurveyBuilder({
               <div className="flex items-start gap-2.5">
                 <ClipboardList className="w-5 h-5 text-[#F97316] shrink-0 mt-0.5" />
                 <div>
-                  {s.supplierName && (
-                    <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F172A] mb-0.5">
-                      <Building2 className="w-3 h-3 text-[#F97316]" />
-                      <span>Fornecedor: {s.supplierName}</span>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                    {s.surveyCategory === 'competitor' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-orange-50 text-[#F97316] border border-orange-200">
+                        <Tags className="w-3 h-3" />
+                        <span>Concorrência</span>
+                      </span>
+                    )}
+                    {s.supplierName && (
+                      <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F172A]">
+                        <Building2 className="w-3 h-3 text-[#F97316]" />
+                        <span>Fornecedor: {s.supplierName}</span>
+                      </div>
+                    )}
+                  </div>
                   <h3 className="font-bold text-base text-[#0F172A]">
                     {s.title}
                   </h3>
@@ -545,6 +608,11 @@ export function SurveyBuilder({
               </button>
             </div>
             <div className="divide-y divide-slate-100 border-t border-slate-100 pt-2">
+              {s.surveyCategory === 'competitor' && (
+                <div className="py-1.5 text-xs font-semibold text-[#0F172A]">
+                  Fluxo Concorrência: Código de Barras + Preço + Ponto Extra + Foto de Execução
+                </div>
+              )}
               {s.fields.map((f) => (
                 <div
                   key={f.id}

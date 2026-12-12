@@ -1,4 +1,15 @@
-import { EXPIRY_WARNING_DAYS } from '@/src/config/constants';
+import { EXPIRY_WARNING_DAYS, MASTER_ADMIN_LOGIN } from '@/src/config/constants';
+
+export function isAdminLoginIdentifier(value: string): boolean {
+  const normalize = (s: string) =>
+    s
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  const normalized = normalize(value);
+  return Boolean(normalized) && normalized === normalize(MASTER_ADMIN_LOGIN);
+}
 
 export function onlyDigits(value: string): string {
   return value.replace(/\D/g, '');

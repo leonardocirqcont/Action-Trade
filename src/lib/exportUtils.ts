@@ -6,7 +6,28 @@ import {
   formatDateTimeBR,
   formatTimeBR,
 } from '@/src/lib/validators';
-import type { VisitExecution } from '@/src/types/action';
+import type { PDV, VisitExecution } from '@/src/types/action';
+
+export interface StockShelfLifeRow {
+  visitId: string;
+  date: string;
+  collectedAt: string;
+  pdvId: string;
+  pdvName: string;
+  pdvChain: string;
+  promoterName: string;
+  productName: string;
+  sku: string;
+  erpCode: string;
+  ean: string;
+  stockGondola: number;
+  stockDeposito: number;
+  stockTotal: number;
+  expiryDate: string;
+  expiryLabel: string;
+  expiryStatus: 'expired' | 'warning' | 'ok' | 'none';
+  sourceLabel: string;
+}
 
 function formatResponseValue(val: string | number | boolean | null): string {
   if (val === null || val === undefined) return '';
@@ -46,7 +67,12 @@ export function buildExcelBlob(visits: VisitExecution[]): Blob {
         ? `${v.checkOutGeo.latitude.toFixed(6)}, ${v.checkOutGeo.longitude.toFixed(6)}`
         : '-',
       Permanencia_Minutos: v.durationMinutes ?? 0,
-      Qtd_Fotos: v.photos.length,
+      Qtd_Fotos:
+        v.photos.length +
+        (v.competitorEntries?.filter((c) => Boolean(c.photoDataUrl)).length ??
+          0),
+      Qtd_Produtos_Bipados: v.productEntries?.length ?? 0,
+      Qtd_Itens_Concorrencia: v.competitorEntries?.length ?? 0,
       Sugestao_Pedido_Qtd_Total: orderTotalQty,
       Gerente_Assinatura: v.orderSuggestion?.managerName || '-',
     };
@@ -70,7 +96,216 @@ export function buildExcelBlob(visits: VisitExecution[]): Blob {
 }
 
 /**
- * Gera apresentação PowerPoint (.pptx) profissional com Capa e Fotos lado a lado em alta resolução.
+ * Gera planilha Excel (.xlsx) para Controle de Jornada de Trabalho:
+ * Aba 1: Detalhamento Check-in/Check-out e confirmação de Geolocalização por PDV.
+ * Aba 2: Resumo diário por Promotor (1º Check-in, Último Check-out e horas em loja).
+ */
+export function buildWorkdayExcelBlob(
+  visits: VisitExecution[],
+  pdvs: PDV[]
+): Blob {
+  const sorted = [...visits].sort((a, b) => {
+    const cmpDate = b.date.localeCompare(a.date);
+    if (cmpDate !== 0) return cmpDate;
+    return (a.checkInAt || '').localeCompare(b.checkInAt || '');
+  });
+
+  const detailRows = sorted.map((v) => {
+    const pdv = pdvs.find((p) => p.id === v.pdvId);
+    const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
+    const dist = v.checkInDistanceMeters;
+    const geoStatus = !v.checkInGeo
+      ? 'Sem GPS'
+      : dist === undefined
+      ? 'GPS Registrado'
+      : dist <= tolerance
+      ? 'Confirmado no Raio'
+      : 'Fora do Raio (Auditoria)';
+
+    return {
+      Data: formatDateBR(v.date),
+      Promotor: v.promoterName,
+      CPF: v.promoterCpf,
+      PDV: v.pdvName,
+      Rede: v.pdvChain,
+      CheckIn_Hora: formatTimeBR(v.checkInAt),
+      CheckIn_GPS: v.checkInGeo
+        ? `${v.checkInGeo.latitude.toFixed(6)}, ${v.checkInGeo.longitude.toFixed(6)}`
+        : '-',
+      Distancia_PDV_m: dist ?? '-',
+      Raio_Tolerancia_m: tolerance,
+      Confirmacao_Geolocalizacao: geoStatus,
+      CheckOut_Hora: formatTimeBR(v.checkOutAt),
+      CheckOut_GPS: v.checkOutGeo
+        ? `${v.checkOutGeo.latitude.toFixed(6)}, ${v.checkOutGeo.longitude.toFixed(6)}`
+        : '-',
+      Permanencia_Minutos: v.durationMinutes ?? 0,
+      Status: v.locked ? 'Concluída' : 'Em andamento',
+    };
+  });
+
+  // Agrupamento diário por (date, promoterId)
+  const dayMap = new Map<
+    string,
+    {
+      date: string;
+      promoterName: string;
+      promoterCpf: string;
+      pdvsCount: number;
+      firstIn?: string;
+      lastOut?: string;
+      totalMinutes: number;
+      insideRadius: number;
+      outsideRadius: number;
+    }
+  >();
+
+  for (const v of sorted) {
+    const key = `${v.date}__${v.promoterId}`;
+    const pdv = pdvs.find((p) => p.id === v.pdvId);
+    const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
+    const isInside =
+      v.checkInGeo &&
+      (v.checkInDistanceMeters === undefined ||
+        v.checkInDistanceMeters <= tolerance);
+
+    const curr = dayMap.get(key) || {
+      date: v.date,
+      promoterName: v.promoterName,
+      promoterCpf: v.promoterCpf,
+      pdvsCount: 0,
+      totalMinutes: 0,
+      insideRadius: 0,
+      outsideRadius: 0,
+    };
+
+    curr.pdvsCount += 1;
+    curr.totalMinutes += v.durationMinutes ?? 0;
+    if (v.checkInAt && (!curr.firstIn || v.checkInAt < curr.firstIn)) {
+      curr.firstIn = v.checkInAt;
+    }
+    if (v.checkOutAt && (!curr.lastOut || v.checkOutAt > curr.lastOut)) {
+      curr.lastOut = v.checkOutAt;
+    }
+    if (isInside) curr.insideRadius += 1;
+    else curr.outsideRadius += 1;
+
+    dayMap.set(key, curr);
+  }
+
+  const summaryRows = Array.from(dayMap.values()).map((d) => {
+    const hrs = Math.floor(d.totalMinutes / 60);
+    const mins = d.totalMinutes % 60;
+    return {
+      Data: formatDateBR(d.date),
+      Promotor: d.promoterName,
+      CPF: d.promoterCpf,
+      Lojas_Visitadas: d.pdvsCount,
+      Primeiro_CheckIn: formatTimeBR(d.firstIn),
+      Ultimo_CheckOut: formatTimeBR(d.lastOut),
+      Permanencia_Total_Min: d.totalMinutes,
+      Total_Horas_Em_Loja: `${hrs}h ${String(mins).padStart(2, '0')}m`,
+      CheckIns_Dentro_Raio: d.insideRadius,
+      CheckIns_Fora_Raio: d.outsideRadius,
+    };
+  });
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(detailRows),
+    'Jornada_Detalhada_GPS'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(summaryRows),
+    'Resumo_Diario_Jornada'
+  );
+
+  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Blob([arrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+/**
+ * Gera planilha Excel (.xlsx) exclusivamente do dia exato selecionado para Estoque & Shelf Life,
+ * garantindo que pesquisas de dias distintos nunca sejam somadas.
+ */
+export function buildStockShelfLifeExcelBlob(
+  rows: StockShelfLifeRow[],
+  exactDate: string
+): Blob {
+  const sheetRows = rows.map((r) => ({
+    Data_Exata_Pesquisa: formatDateBR(r.date || exactDate),
+    Hora_Coleta: formatTimeBR(r.collectedAt),
+    PDV: r.pdvName,
+    Rede: r.pdvChain,
+    Promotor: r.promoterName,
+    Origem: r.sourceLabel,
+    Produto: r.productName,
+    SKU: r.sku || '-',
+    Cod_ERP: r.erpCode || '-',
+    EAN: r.ean || '-',
+    Estoque_Gondola: r.stockGondola,
+    Estoque_Deposito: r.stockDeposito,
+    Estoque_Total_Dia: r.stockTotal,
+    Data_Validade: r.expiryDate ? formatDateBR(r.expiryDate) : '-',
+    Status_Shelf_Life: r.expiryLabel || '-',
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(sheetRows),
+    'Estoque_ShelfLife_Dia'
+  );
+  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Blob([arrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+/**
+ * Gera planilha Excel (.xlsx) da Pesquisa de Concorrência.
+ */
+export function buildCompetitorExcelBlob(visits: VisitExecution[]): Blob {
+  const rows: Record<string, string | number>[] = [];
+
+  for (const v of visits) {
+    for (const c of v.competitorEntries || []) {
+      rows.push({
+        Data: formatDateBR(v.date),
+        Hora: formatTimeBR(c.capturedAt),
+        PDV: v.pdvName,
+        Rede: v.pdvChain,
+        Promotor: v.promoterName,
+        EAN: c.ean,
+        Produto: c.productName,
+        Marca_Concorrente: c.brandOrCompetitor || '-',
+        Preco_RS: Number(c.price.toFixed(2)),
+        Tem_Ponto_Extra: c.hasExtraPoint ? 'Sim' : 'Não',
+        Local_Ponto_Extra: c.extraPointLocation || '-',
+        Possui_Foto_Execucao: c.photoDataUrl ? 'Sim' : 'Não',
+      });
+    }
+  }
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(rows),
+    'Pesquisa_Concorrencia'
+  );
+  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Blob([arrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+/**
+ * Gera apresentação PowerPoint (.pptx) profissional com Capa e Fotos lado a lado em alta resolução
+ * (incluindo fotos de execução da Concorrência).
  */
 export async function buildPhotoBookPptxBlob(
   visits: VisitExecution[],
@@ -126,10 +361,22 @@ export async function buildPhotoBookPptxBlob(
   );
 
   for (const visit of visits) {
-    if (visit.photos.length === 0) continue;
+    const competitorPhotos = (visit.competitorEntries || [])
+      .filter((c) => Boolean(c.photoDataUrl))
+      .map((c) => ({
+        category: `Concorrência - ${c.productName}`,
+        label: `R$ ${c.price.toFixed(2).replace('.', ',')} · Ponto Extra: ${
+          c.hasExtraPoint ? 'Sim' : 'Não'
+        }`,
+        dataUrl: c.photoDataUrl!,
+        capturedAt: c.capturedAt,
+      }));
 
-    for (let i = 0; i < visit.photos.length; i += 2) {
-      const pair = visit.photos.slice(i, i + 2);
+    const allPhotos = [...visit.photos, ...competitorPhotos];
+    if (allPhotos.length === 0) continue;
+
+    for (let i = 0; i < allPhotos.length; i += 2) {
+      const pair = allPhotos.slice(i, i + 2);
       const slide = pptx.addSlide();
       slide.background = { color: 'F8FAFC' };
 

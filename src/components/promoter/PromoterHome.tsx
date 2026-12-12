@@ -16,6 +16,7 @@ import {
   haversineDistanceMeters,
   formatTimeBR,
 } from '@/src/lib/validators';
+import { captureCurrentPosition } from '@/src/lib/geolocation';
 import type {
   GeoPoint,
   PDV,
@@ -63,7 +64,9 @@ export function PromoterHome({
     geo: GeoPoint;
     distance: number;
     simulatedFallback: boolean;
+    geoErrorMessage?: string;
   } | null>(null);
+  const [retryingGeo, setRetryingGeo] = useState(false);
 
   const today = getTodayISO();
 
@@ -122,13 +125,14 @@ export function PromoterHome({
     );
   }
 
-  const todayRoute = routes.find(
+  const todayRoutes = routes.filter(
     (r) => r.promoterId === user.id && r.date === today
   );
+  const todayRoute = todayRoutes[0];
 
-  const orderedStops = todayRoute
-    ? [...todayRoute.stops].sort((a, b) => a.order - b.order)
-    : [];
+  const orderedStops = todayRoutes
+    .flatMap((r) => r.stops.map((s) => ({ ...s, routeId: r.id })))
+    .sort((a, b) => a.order - b.order);
 
   const getStopVisit = (pdvId: string) =>
     visits.find(
@@ -136,7 +140,7 @@ export function PromoterHome({
         v.promoterId === user.id && v.date === today && v.pdvId === pdvId
     );
 
-  const handleRequestCheckIn = (
+  const handleRequestCheckIn = async (
     pdv: PDV,
     order: number,
     routeId: string,
@@ -154,20 +158,13 @@ export function PromoterHome({
     setCheckingInPdvId(pdv.id);
 
     const proceedWithGeo = (
-      lat: number,
-      lng: number,
-      accuracy: number | undefined,
-      simulatedFallback: boolean
+      geo: GeoPoint,
+      simulatedFallback: boolean,
+      geoErrorMessage?: string
     ) => {
-      const geo: GeoPoint = {
-        latitude: lat,
-        longitude: lng,
-        accuracy,
-        capturedAt: new Date().toISOString(),
-      };
       const distance = haversineDistanceMeters(
-        lat,
-        lng,
+        geo.latitude,
+        geo.longitude,
         pdv.latitude,
         pdv.longitude
       );
@@ -180,26 +177,66 @@ export function PromoterHome({
         geo,
         distance,
         simulatedFallback,
+        geoErrorMessage,
       });
     };
 
-    if (typeof navigator !== 'undefined' && navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          proceedWithGeo(
-            pos.coords.latitude,
-            pos.coords.longitude,
-            pos.coords.accuracy,
-            false
-          );
+    try {
+      const result = await captureCurrentPosition();
+      if (result.ok && result.geo) {
+        proceedWithGeo(result.geo, false);
+      } else {
+        proceedWithGeo(
+          {
+            latitude: pdv.latitude,
+            longitude: pdv.longitude,
+            accuracy: 15,
+            capturedAt: new Date().toISOString(),
+          },
+          true,
+          result.message
+        );
+      }
+    } catch {
+      proceedWithGeo(
+        {
+          latitude: pdv.latitude,
+          longitude: pdv.longitude,
+          accuracy: 15,
+          capturedAt: new Date().toISOString(),
         },
-        () => {
-          proceedWithGeo(pdv.latitude, pdv.longitude, 15, true);
-        },
-        { enableHighAccuracy: true, timeout: 7000 }
+        true
       );
-    } else {
-      proceedWithGeo(pdv.latitude, pdv.longitude, 15, true);
+    }
+  };
+
+  const handleRetryGeoInModal = async () => {
+    if (!geoConfirmModal) return;
+    setRetryingGeo(true);
+    try {
+      const result = await captureCurrentPosition();
+      if (result.ok && result.geo) {
+        const distance = haversineDistanceMeters(
+          result.geo.latitude,
+          result.geo.longitude,
+          geoConfirmModal.pdv.latitude,
+          geoConfirmModal.pdv.longitude
+        );
+        setGeoConfirmModal({
+          ...geoConfirmModal,
+          geo: result.geo,
+          distance,
+          simulatedFallback: false,
+          geoErrorMessage: undefined,
+        });
+      } else {
+        setGeoConfirmModal({
+          ...geoConfirmModal,
+          geoErrorMessage: result.message || geoConfirmModal.geoErrorMessage,
+        });
+      }
+    } finally {
+      setRetryingGeo(false);
     }
   };
 
@@ -219,6 +256,7 @@ export function PromoterHome({
       pdvChain: pdv.chain,
       pdvCityState: `${pdv.city}/${pdv.state}`,
       pdvCnpj: pdv.cnpj,
+      pdvToleranceMeters: pdv.toleranceMeters,
       date: today,
       order,
       status: 'in_progress',
@@ -228,6 +266,7 @@ export function PromoterHome({
       checkInDistanceMeters: distance,
       surveyTemplateId: survey.id,
       surveyTitle: survey.title,
+      surveyCategory: survey.surveyCategory,
       supplierId: survey.supplierId,
       supplierName: survey.supplierName,
       responses: survey.fields
@@ -417,7 +456,7 @@ export function PromoterHome({
                       handleRequestCheckIn(
                         pdv,
                         stop.order,
-                        todayRoute!.id,
+                        stop.routeId,
                         stop.surveyTemplateIds
                       )
                     }
@@ -530,9 +569,24 @@ export function PromoterHome({
               </div>
 
               {geoConfirmModal.simulatedFallback && (
-                <div className="text-xs font-medium text-slate-600 bg-slate-100 p-2.5 rounded-xl">
-                  GPS do navegador indisponível no preview; coordenadas do PDV
-                  aplicadas para teste.
+                <div className="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 p-3 rounded-xl space-y-2">
+                  <div>
+                    {geoConfirmModal.geoErrorMessage ||
+                      'GPS real indisponível neste dispositivo/preview; coordenadas do PDV aplicadas como referência para permitir o atendimento.'}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={retryingGeo}
+                    onClick={() => void handleRetryGeoInModal()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A] text-white text-xs font-bold disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${retryingGeo ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {retryingGeo ? 'Buscando GPS...' : 'Tentar GPS Novamente'}
+                    </span>
+                  </button>
                 </div>
               )}
 
