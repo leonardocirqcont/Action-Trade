@@ -8,6 +8,8 @@ import { RefreshCw, ShieldAlert, WifiOff, CheckCircle2, LogOut } from 'lucide-re
 import { AppShell } from '@/src/components/AppShell';
 import { BrandLogo } from '@/src/components/BrandLogo';
 import { LoginScreen } from '@/src/components/LoginScreen';
+import { PasswordModal } from '@/src/components/PasswordModal';
+import { AccessManager } from '@/src/components/admin/AccessManager';
 import { AdminDashboard } from '@/src/components/admin/AdminDashboard';
 import { PromoterManager } from '@/src/components/admin/PromoterManager';
 import { PdvManager } from '@/src/components/admin/PdvManager';
@@ -16,6 +18,7 @@ import { ProductManager } from '@/src/components/admin/ProductManager';
 import { RouteManager } from '@/src/components/admin/RouteManager';
 import { SurveyBuilder } from '@/src/components/admin/SurveyBuilder';
 import { ReportsCenter } from '@/src/components/admin/ReportsCenter';
+import { HrReportsCenter } from '@/src/components/admin/HrReportsCenter';
 import { PromoterHome } from '@/src/components/promoter/PromoterHome';
 import { VisitExecution } from '@/src/components/promoter/VisitExecution';
 import {
@@ -60,6 +63,13 @@ export default function App() {
   const [activeVisit, setActiveVisit] = useState<VisitExecutionType | null>(
     null
   );
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+
+  const getDefaultTabForRole = (role: UserProfile['role']): string => {
+    if (role === 'hr') return 'hr_reports';
+    if (role === 'promoter') return 'today_route';
+    return 'dashboard';
+  };
 
   const loadTenantData = useCallback(async (tenantId: string) => {
     const snap = await dbService.getTenantSnapshot(tenantId);
@@ -145,7 +155,7 @@ export default function App() {
           const parsed: UserProfile = JSON.parse(savedUser);
           localStorage.setItem('action_session_user', savedUser);
           setCurrentUser(parsed);
-          setActiveTab(parsed.role === 'admin' ? 'dashboard' : 'today_route');
+          setActiveTab(getDefaultTabForRole(parsed.role));
           await loadTenantData(parsed.tenantId);
           await refreshSyncStatus(parsed);
         }
@@ -184,12 +194,12 @@ export default function App() {
   const handleLogin = async (cpf: string, password: string) => {
     const user = await dbService.authenticate(cpf, password);
     if (!user) {
-      throw new Error('CPF não encontrado ou senha incorreta.');
+      throw new Error('Usuário/CPF não encontrado ou senha incorreta.');
     }
     localStorage.setItem('action_session_user', JSON.stringify(user));
     sessionStorage.setItem('action_session_user', JSON.stringify(user));
     setCurrentUser(user);
-    setActiveTab(user.role === 'admin' ? 'dashboard' : 'today_route');
+    setActiveTab(getDefaultTabForRole(user.role));
     setSyncError(null);
     await loadTenantData(user.tenantId);
     await refreshSyncStatus(user);
@@ -202,6 +212,29 @@ export default function App() {
     setActiveVisit(null);
     setSyncStatus(null);
     setSyncError(null);
+    setPasswordModalOpen(false);
+  };
+
+  const handleSubmitOwnPassword = async (
+    currentPassword: string,
+    newPassword: string,
+    skipCurrentCheck: boolean
+  ) => {
+    if (!currentUser) return;
+    const updatedUser = await dbService.changeOwnPassword(
+      currentUser.id,
+      currentUser.tenantId,
+      currentPassword,
+      newPassword,
+      skipCurrentCheck
+    );
+    localStorage.setItem('action_session_user', JSON.stringify(updatedUser));
+    sessionStorage.setItem('action_session_user', JSON.stringify(updatedUser));
+    setCurrentUser(updatedUser);
+    await loadTenantData(updatedUser.tenantId);
+    await refreshSyncStatus(updatedUser);
+    setSyncFeedback('Sua senha de acesso foi atualizada com sucesso.');
+    setTimeout(() => setSyncFeedback(null), 4000);
   };
 
   if (!ready) {
@@ -218,8 +251,13 @@ export default function App() {
   }
 
   const promoters = users.filter((u) => u.role === 'promoter');
+  const canManageCatalogs =
+    currentUser.role === 'admin' || currentUser.role === 'commercial';
+  const canAccessHr =
+    currentUser.role === 'admin' || currentUser.role === 'hr';
   const mandatorySyncLock =
     currentUser.role === 'promoter' && Boolean(syncStatus?.syncRequired);
+  const mandatoryPasswordChange = Boolean(currentUser.mustChangePassword);
 
   return (
     <AppShell
@@ -229,6 +267,7 @@ export default function App() {
         setActiveVisit(null);
         setActiveTab(tab);
       }}
+      onOpenChangePassword={() => setPasswordModalOpen(true)}
       onLogout={handleLogout}
       isOnline={isOnline}
       pendingSyncCount={pendingSyncCount}
@@ -250,7 +289,43 @@ export default function App() {
         </div>
       )}
 
-      {currentUser.role === 'admin' ? (
+      {currentUser.role === 'admin' && activeTab === 'accesses' && (
+        <AccessManager
+          tenantId={currentUser.tenantId}
+          currentUserId={currentUser.id}
+          users={users}
+          onSaveUser={async (u) => {
+            await dbService.saveUser(u);
+            await loadTenantData(currentUser.tenantId);
+            await refreshSyncStatus(currentUser);
+          }}
+          onResetPassword={async (targetId, tempPass) => {
+            await dbService.resetUserPassword(
+              targetId,
+              currentUser.tenantId,
+              tempPass
+            );
+            await loadTenantData(currentUser.tenantId);
+            await refreshSyncStatus(currentUser);
+          }}
+          onDeleteUser={async (id) => {
+            await dbService.deleteUser(id, currentUser.tenantId);
+            await loadTenantData(currentUser.tenantId);
+            await refreshSyncStatus(currentUser);
+          }}
+        />
+      )}
+
+      {canAccessHr && activeTab === 'hr_reports' && (
+        <HrReportsCenter
+          visits={visits}
+          promoters={promoters}
+          pdvs={pdvs}
+          routes={routes}
+        />
+      )}
+
+      {canManageCatalogs ? (
         <>
           {activeTab === 'dashboard' && (
             <AdminDashboard
@@ -363,10 +438,11 @@ export default function App() {
               visits={visits}
               promoters={promoters}
               pdvs={pdvs}
+              hideWorkdayTab={currentUser.role === 'commercial'}
             />
           )}
         </>
-      ) : activeVisit ? (
+      ) : currentUser.role === 'promoter' && activeVisit ? (
         <VisitExecution
           visit={activeVisit}
           survey={
@@ -396,7 +472,7 @@ export default function App() {
           }}
           onBack={() => setActiveVisit(null)}
         />
-      ) : (
+      ) : currentUser.role === 'promoter' ? (
         <PromoterHome
           mode={activeTab === 'history' ? 'history' : 'today_route'}
           user={currentUser}
@@ -414,10 +490,20 @@ export default function App() {
             setActiveVisit(v);
           }}
         />
-      )}
+      ) : null}
+
+      {/* Modal de Alteração de Senha (Obrigatório no 1º acesso/reset ou Sob Demanda) */}
+      <PasswordModal
+        open={mandatoryPasswordChange || passwordModalOpen}
+        user={currentUser}
+        mandatory={mandatoryPasswordChange}
+        onClose={() => setPasswordModalOpen(false)}
+        onLogout={handleLogout}
+        onSubmitPassword={handleSubmitOwnPassword}
+      />
 
       {/* Bloqueio Obrigatório de Sincronização no APK / Promotor quando há atualização do Admin */}
-      {mandatorySyncLock && syncStatus && (
+      {!mandatoryPasswordChange && mandatorySyncLock && syncStatus && (
         <div className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200">
             <div className="bg-[#0F172A] text-white px-6 py-5 flex items-start gap-3">

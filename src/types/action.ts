@@ -1,12 +1,15 @@
-export type UserRole = 'admin' | 'promoter';
+export type UserRole = 'admin' | 'commercial' | 'hr' | 'promoter';
 
 export interface UserProfile {
   id: string;
   tenantId: string; // CPF do Admin Master proprietário da base
   role: UserRole;
   name: string;
-  cpf: string; // Apenas 11 dígitos
+  cpf: string; // CPF (11 dígitos para promotores) ou identificador de login para acessos internos
+  login?: string; // Identificador de login (ex: ADMIN, comercial, RH)
   password: string;
+  mustChangePassword?: boolean;
+  passwordChangedAt?: string;
   phone: string;
   region: string;
   active: boolean;

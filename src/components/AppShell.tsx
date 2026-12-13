@@ -18,6 +18,9 @@ import {
   ChevronRight,
   MapPin,
   Server,
+  ShieldCheck,
+  UserCog,
+  KeyRound,
 } from 'lucide-react';
 import type { UserProfile } from '@/src/types/action';
 import { getConfiguredServerUrl, isNativeAndroidApp } from '@/src/lib/db';
@@ -28,13 +31,15 @@ import { BrandLogo } from '@/src/components/BrandLogo';
 
 export type AdminTab =
   | 'dashboard'
+  | 'accesses'
   | 'promoters'
   | 'pdvs'
   | 'suppliers'
   | 'products'
   | 'routes'
   | 'surveys'
-  | 'reports';
+  | 'reports'
+  | 'hr_reports';
 
 export type PromoterTab = 'today_route' | 'history';
 
@@ -42,6 +47,7 @@ interface AppShellProps {
   user: UserProfile;
   activeTab: string;
   onChangeTab: (tab: string) => void;
+  onOpenChangePassword: () => void;
   onLogout: () => void;
   isOnline: boolean;
   pendingSyncCount: number;
@@ -55,6 +61,7 @@ export function AppShell({
   user,
   activeTab,
   onChangeTab,
+  onOpenChangePassword,
   onLogout,
   isOnline,
   pendingSyncCount,
@@ -74,6 +81,19 @@ export function AppShell({
 
   const adminNav = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'accesses', label: 'Gestão de Acessos', icon: ShieldCheck },
+    { id: 'promoters', label: 'Promotores', icon: Users },
+    { id: 'pdvs', label: 'PDVs', icon: Store },
+    { id: 'suppliers', label: 'Fornecedores', icon: Building2 },
+    { id: 'products', label: 'Produtos', icon: Package },
+    { id: 'routes', label: 'Roteiros', icon: Route },
+    { id: 'surveys', label: 'Pesquisas', icon: ClipboardList },
+    { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
+    { id: 'hr_reports', label: 'RH & Ponto (5x2)', icon: UserCog },
+  ];
+
+  const commercialNav = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'promoters', label: 'Promotores', icon: Users },
     { id: 'pdvs', label: 'PDVs', icon: Store },
     { id: 'suppliers', label: 'Fornecedores', icon: Building2 },
@@ -83,12 +103,32 @@ export function AppShell({
     { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
   ];
 
+  const hrNav = [
+    { id: 'hr_reports', label: 'Relatórios RH (5x2)', icon: UserCog },
+  ];
+
   const promoterNav = [
     { id: 'today_route', label: 'Roteiro Hoje', icon: MapPin },
     { id: 'history', label: 'Enviadas', icon: ClipboardList },
   ];
 
-  const navItems = user.role === 'admin' ? adminNav : promoterNav;
+  const navItems =
+    user.role === 'admin'
+      ? adminNav
+      : user.role === 'commercial'
+      ? commercialNav
+      : user.role === 'hr'
+      ? hrNav
+      : promoterNav;
+
+  const roleSubtitle =
+    user.role === 'admin'
+      ? 'Painel Master'
+      : user.role === 'commercial'
+      ? 'Acesso Comercial'
+      : user.role === 'hr'
+      ? 'Portal RH'
+      : 'Promotor Campo';
 
   const handleSync = async () => {
     setSyncing(true);
@@ -119,7 +159,7 @@ export function AppShell({
                   ACTION
                 </div>
                 <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                  {user.role === 'admin' ? 'Painel Master' : 'Promotor Campo'}
+                  {roleSubtitle}
                 </div>
               </div>
             )}
@@ -161,17 +201,26 @@ export function AppShell({
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-800 space-y-2.5">
+        <div className="p-3 border-t border-slate-800 space-y-2">
           {!collapsed && (
             <div className="px-3 py-2 rounded-xl bg-slate-800/70">
               <div className="text-xs font-bold truncate">{user.name}</div>
               <div className="text-[11px] font-mono text-slate-400 mt-0.5">
                 {onlyDigits(user.cpf).length === 11
                   ? formatCPF(user.cpf)
-                  : user.cpf}
+                  : user.login || user.cpf}
               </div>
             </div>
           )}
+          <button
+            type="button"
+            onClick={onOpenChangePassword}
+            title="Alterar minha senha"
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition-colors whitespace-nowrap min-h-[38px]"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+            {!collapsed && <span>Alterar Senha</span>}
+          </button>
           <button
             type="button"
             onClick={onLogout}
@@ -215,6 +264,16 @@ export function AppShell({
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton compact />
+
+            <button
+              type="button"
+              onClick={onOpenChangePassword}
+              title="Alterar minha senha de acesso"
+              className="md:hidden inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#0F172A] min-h-[36px] min-w-[36px]"
+              aria-label="Alterar Senha"
+            >
+              <KeyRound className="w-4 h-4 text-[#F97316]" />
+            </button>
 
             <button
               type="button"
@@ -393,6 +452,18 @@ export function AppShell({
             </div>
 
             <div className="space-y-2 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onOpenChangePassword();
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs min-h-[42px]"
+              >
+                <KeyRound className="w-4 h-4 text-[#F97316]" />
+                <span>Alterar Minha Senha</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {

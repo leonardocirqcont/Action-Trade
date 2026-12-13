@@ -228,6 +228,77 @@ async function startServer() {
     });
   });
 
+  app.post('/api/sync/:tenantId/user-password', (req, res) => {
+    const { tenantId } = req.params;
+    const body = req.body as {
+      userId?: string;
+      currentPassword?: string;
+      newPassword?: string;
+      userSnapshot?: Record<string, unknown>;
+    };
+
+    const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+    const newPassword =
+      typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!userId || newPassword.length < 4) {
+      res
+        .status(400)
+        .json({ ok: false, error: 'Dados inválidos para alteração de senha.' });
+      return;
+    }
+
+    const record = tenantStore[tenantId];
+    if (!record) {
+      res.json({ ok: true, adminVersion: 0 });
+      return;
+    }
+
+    const users = Array.isArray(record.masterData?.users)
+      ? (record.masterData.users as Array<Record<string, unknown>>)
+      : [];
+    const idx = users.findIndex((u) => u.id === userId);
+    const now = new Date().toISOString();
+
+    if (idx >= 0) {
+      const target = users[idx];
+      const mustChange = Boolean(target.mustChangePassword);
+      if (
+        !mustChange &&
+        typeof body.currentPassword === 'string' &&
+        target.password !== body.currentPassword
+      ) {
+        res.status(403).json({ ok: false, error: 'Senha atual incorreta.' });
+        return;
+      }
+      users[idx] = {
+        ...target,
+        password: newPassword,
+        mustChangePassword: false,
+        passwordChangedAt: now,
+      };
+    } else if (body.userSnapshot && body.userSnapshot.id === userId) {
+      users.push({
+        ...body.userSnapshot,
+        password: newPassword,
+        mustChangePassword: false,
+        passwordChangedAt: now,
+      });
+    }
+
+    record.masterData.users = users;
+    record.adminVersion = (record.adminVersion || 0) + 1;
+    record.lastUpdatedAt = now;
+    record.lastUpdatedSummary = 'Senha de acesso atualizada pelo usuário';
+    saveStore(tenantStore);
+
+    res.json({
+      ok: true,
+      adminVersion: record.adminVersion,
+      lastUpdatedAt: record.lastUpdatedAt,
+      lastUpdatedSummary: record.lastUpdatedSummary,
+    });
+  });
+
   app.post('/api/sync/:tenantId/promoter-push', (req, res) => {
     const { tenantId } = req.params;
     const body = req.body as {

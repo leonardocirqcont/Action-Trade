@@ -39,6 +39,7 @@ interface ReportsCenterProps {
   visits: VisitExecution[];
   promoters: UserProfile[];
   pdvs: PDV[];
+  hideWorkdayTab?: boolean;
 }
 
 type ReportTab = 'workday' | 'stock_shelf' | 'competitor' | 'overview';
@@ -47,8 +48,11 @@ export function ReportsCenter({
   visits,
   promoters,
   pdvs,
+  hideWorkdayTab = false,
 }: ReportsCenterProps) {
-  const [reportTab, setReportTab] = useState<ReportTab>('workday');
+  const [reportTab, setReportTab] = useState<ReportTab>(
+    hideWorkdayTab ? 'stock_shelf' : 'workday'
+  );
 
   // Filtros de período (usados em Jornada, Concorrência e Visão Geral)
   const [startDate, setStartDate] = useState(getTodayISO());
@@ -471,13 +475,21 @@ export function ReportsCenter({
       </div>
 
       {/* Seletor de Tipo de Relatório */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 bg-white rounded-2xl border border-slate-200">
+      <div
+        className={`grid grid-cols-2 ${
+          hideWorkdayTab ? 'lg:grid-cols-3' : 'lg:grid-cols-4'
+        } gap-2 p-1.5 bg-white rounded-2xl border border-slate-200`}
+      >
         {[
-          {
-            id: 'workday' as ReportTab,
-            label: 'Check-in / Out (Jornada)',
-            icon: Clock,
-          },
+          ...(!hideWorkdayTab
+            ? [
+                {
+                  id: 'workday' as ReportTab,
+                  label: 'Check-in / Out (Jornada)',
+                  icon: Clock,
+                },
+              ]
+            : []),
           {
             id: 'stock_shelf' as ReportTab,
             label: 'Estoque & Shelf Life',

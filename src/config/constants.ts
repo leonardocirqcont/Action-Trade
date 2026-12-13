@@ -4,9 +4,17 @@
  * Exemplo para [INSERIR_CPF_ADMIN_AQUI]: '12345678909' (123.456.789-09 - válido matematicamente).
  */
 export const MASTER_ADMIN_CPF = '12345678909';
-export const MASTER_ADMIN_LOGIN = 'Parceirão';
+export const MASTER_ADMIN_LOGIN = 'ADMIN';
 export const MASTER_ADMIN_DEFAULT_NAME = 'Administrador Master';
-export const MASTER_ADMIN_DEFAULT_PASS = 'parceirao2027';
+export const MASTER_ADMIN_DEFAULT_PASS = 'ADMIN12345';
+
+export const DEFAULT_COMMERCIAL_LOGIN = 'comercial';
+export const DEFAULT_COMMERCIAL_NAME = 'Acesso Comercial';
+export const DEFAULT_COMMERCIAL_PASS = 'comercial12345';
+
+export const DEFAULT_HR_LOGIN = 'RH';
+export const DEFAULT_HR_NAME = 'Recursos Humanos (RH)';
+export const DEFAULT_HR_PASS = 'rh12345';
 
 export const APP_COLORS = {
   primary: '#0F172A',

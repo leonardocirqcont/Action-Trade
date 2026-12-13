@@ -10,6 +10,12 @@ import {
   getBrandLogoCroppedDataUrl,
   getCachedBrandLogoDataUrl,
 } from '@/src/lib/brandLogo';
+import {
+  formatMinutesAsHours,
+  type HrDailyRecord,
+  type HrPromoterBankSummary,
+  type HrWeeklyScheduleRow,
+} from '@/src/lib/hrCalculations';
 import type { PDV, VisitExecution } from '@/src/types/action';
 
 export interface StockShelfLifeRow {
@@ -224,6 +230,123 @@ export function buildWorkdayExcelBlob(
     wb,
     XLSX.utils.json_to_sheet(summaryRows),
     'Resumo_Diario_Jornada'
+  );
+
+  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Blob([arrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+/**
+ * Gera planilha Excel (.xlsx) da Escala Semanal 5x2 para visão do RH.
+ */
+export function buildHrWeeklyScheduleExcelBlob(
+  rows: HrWeeklyScheduleRow[],
+  weekMondayIso: string
+): Blob {
+  const sheetRows = rows.map((row) => {
+    const obj: Record<string, string | number> = {
+      Semana_Inicio: formatDateBR(weekMondayIso),
+      Promotor: row.promoter.name,
+      CPF: row.promoter.cpf,
+      Regiao: row.promoter.region,
+      Dias_Trabalhados: row.daysWorkedCount,
+      Dias_Em_Folga_DSR: row.restDaysWorkedCount,
+      Horas_Liquidas_Semana: formatMinutesAsHours(row.totalNetMinutes),
+      Meta_Semanal_5x2: formatMinutesAsHours(row.weeklyTargetMinutes),
+      Saldo_Semanal_Banco: formatMinutesAsHours(row.weeklyBalanceMinutes, true),
+      Conformidade_5x2: row.compliant5x2 ? 'Regular 5x2' : 'Atenção CLT',
+    };
+
+    for (const day of row.weekDays) {
+      const col = `${day.weekdayShort}_${formatDateBR(day.date).slice(0, 5)}`;
+      if (day.status === 'worked' || day.status === 'worked_rest') {
+        obj[col] = `${formatTimeBR(day.firstCheckInAt)}-${formatTimeBR(
+          day.lastCheckOutAt
+        )} (${formatMinutesAsHours(day.netWorkedMinutes)})`;
+      } else if (day.status === 'rest') {
+        obj[col] = 'FOLGA 5x2';
+      } else if (day.status === 'planned_pending') {
+        obj[col] = `Previsto (${day.plannedStops} PDVs)`;
+      } else {
+        obj[col] = 'Sem registro';
+      }
+    }
+
+    obj.Alertas_CLT = row.alerts.length > 0 ? row.alerts.join(' | ') : 'Sem ocorrências';
+    return obj;
+  });
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(sheetRows),
+    'Escala_Semanal_5x2'
+  );
+  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Blob([arrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+/**
+ * Gera planilha Excel (.xlsx) de Horas Trabalhadas & Banco de Horas CLT (Resumo + Apuração Diária).
+ */
+export function buildHrWorkedHoursBankExcelBlob(
+  summaries: HrPromoterBankSummary[],
+  dailyRecords: HrDailyRecord[],
+  weeklyHours: number
+): Blob {
+  const summaryRows = summaries.map((s) => ({
+    Promotor: s.promoterName,
+    CPF: s.promoterCpf,
+    Regiao: s.region,
+    Regime_5x2: `${weeklyHours}h/semana`,
+    Dias_Uteis_Periodo: s.scheduledWorkdaysInPeriod,
+    Dias_Trabalhados: s.daysWorked,
+    Dias_Folga_DSR_Trabalhados: s.restDaysWorked,
+    Carga_Prevista_Periodo: formatMinutesAsHours(s.totalTargetMinutes),
+    Horas_Liquidas_Trabalhadas: formatMinutesAsHours(s.totalNetWorkedMinutes),
+    Horas_Em_PDVs: formatMinutesAsHours(s.totalInStoreMinutes),
+    Intervalo_Intrajornada_Deduzido: formatMinutesAsHours(s.totalBreakMinutes),
+    Horas_Extras_DSR_5x2: formatMinutesAsHours(s.totalDsrExtraMinutes),
+    Saldo_Banco_Horas: formatMinutesAsHours(s.totalBankBalanceMinutes, true),
+    GPS_Confirmado: s.confirmedGpsCount,
+    GPS_Fora_Raio: s.outsideGpsCount,
+    Ocorrencias_CLT:
+      s.alertsList.length > 0 ? s.alertsList.join(' | ') : 'Regular',
+  }));
+
+  const detailRows = dailyRecords.map((r) => ({
+    Data: formatDateBR(r.date),
+    Dia_Semana: r.weekdayShort,
+    Tipo_Dia_5x2: r.isRestDay5x2 ? 'Folga / DSR' : 'Dia Útil 5x2',
+    Promotor: r.promoterName,
+    CPF: r.promoterCpf,
+    PDVs_Visitados: r.pdvsCount,
+    Entrada_1_CheckIn: formatTimeBR(r.firstCheckInAt),
+    Saida_Ultimo_CheckOut: formatTimeBR(r.lastCheckOutAt),
+    Jornada_Bruta: formatMinutesAsHours(r.grossMinutes),
+    Intervalo_Intrajornada: formatMinutesAsHours(r.breakMinutes),
+    Horas_Liquidas: formatMinutesAsHours(r.netWorkedMinutes),
+    Meta_Diaria_5x2: formatMinutesAsHours(r.targetMinutes),
+    Saldo_Dia_Banco_Horas: formatMinutesAsHours(r.bankBalanceMinutes, true),
+    GPS_OK: r.confirmedGpsCount,
+    GPS_Fora_Raio: r.outsideGpsCount,
+    Observacoes_CLT: r.alerts.length > 0 ? r.alerts.join(' | ') : 'Regular',
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(summaryRows),
+    'Banco_de_Horas_Resumo'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(detailRows),
+    'Apuracao_Diaria_CLT'
   );
 
   const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });

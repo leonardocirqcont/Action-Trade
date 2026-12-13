@@ -12,7 +12,6 @@ import {
 import { getConfiguredServerUrl, isNativeAndroidApp } from '@/src/lib/db';
 import {
   formatCPF,
-  isAdminLoginIdentifier,
   isValidCPF,
   onlyDigits,
 } from '@/src/lib/validators';
@@ -36,8 +35,8 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
   );
   const isAndroidApk = isNativeAndroidApp();
 
-  const hasLetters = /[a-zA-ZÀ-ÿ]/.test(cpf);
-  const adminIdentifierMatch = isAdminLoginIdentifier(cpf);
+  const trimmedLogin = cpf.trim();
+  const hasLetters = /[a-zA-ZÀ-ÿ]/.test(trimmedLogin);
   const rawCpf = onlyDigits(cpf);
   const cpfValid = rawCpf.length === 11 && isValidCPF(rawCpf);
 
@@ -53,7 +52,11 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminIdentifierMatch && !cpfValid) {
+    if (!trimmedLogin) {
+      setError('Informe seu CPF ou login de acesso.');
+      return;
+    }
+    if (!hasLetters && !cpfValid) {
       setError('Informe um CPF válido ou usuário autorizado.');
       return;
     }
@@ -64,7 +67,7 @@ export function LoginScreen({ isOnline, onLogin }: LoginScreenProps) {
     setLoading(true);
     setError(null);
     try {
-      await onLogin(adminIdentifierMatch ? cpf.trim() : rawCpf, password);
+      await onLogin(hasLetters ? trimmedLogin : rawCpf, password);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Usuário/CPF ou senha inválidos.'

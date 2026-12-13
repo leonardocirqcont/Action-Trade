@@ -1,4 +1,10 @@
 import {
+  DEFAULT_COMMERCIAL_LOGIN,
+  DEFAULT_COMMERCIAL_NAME,
+  DEFAULT_COMMERCIAL_PASS,
+  DEFAULT_HR_LOGIN,
+  DEFAULT_HR_NAME,
+  DEFAULT_HR_PASS,
   MASTER_ADMIN_CPF,
   MASTER_ADMIN_DEFAULT_NAME,
   MASTER_ADMIN_DEFAULT_PASS,
@@ -6,7 +12,7 @@ import {
 } from '@/src/config/constants';
 import {
   getTodayISO,
-  isAdminLoginIdentifier,
+  normalizeLoginKey,
   onlyDigits,
 } from '@/src/lib/validators';
 import type {
@@ -540,14 +546,15 @@ async function recordAdminMutation(tenantId: string, summary: string) {
   }, 250);
 }
 
-export async function ensureSeedData(): Promise<void> {
-  const tenantId = onlyDigits(MASTER_ADMIN_CPF);
+function isBackofficeRole(role: UserProfile['role']): boolean {
+  return role === 'admin' || role === 'commercial' || role === 'hr';
+}
+
+async function ensureCoreAccessesExist(tenantId: string): Promise<void> {
   const existingUsers = await getAllFromStore<UserProfile>(STORES.users);
+  const tenantUsers = existingUsers.filter((u) => u.tenantId === tenantId);
 
-  const existingAdmin = existingUsers.find(
-    (u) => u.role === 'admin' && u.tenantId === tenantId
-  );
-
+  const existingAdmin = tenantUsers.find((u) => u.role === 'admin');
   if (!existingAdmin) {
     const adminUser: UserProfile = {
       id: `user_admin_${tenantId}`,
@@ -555,23 +562,90 @@ export async function ensureSeedData(): Promise<void> {
       role: 'admin',
       name: MASTER_ADMIN_DEFAULT_NAME,
       cpf: MASTER_ADMIN_LOGIN,
+      login: MASTER_ADMIN_LOGIN,
       password: MASTER_ADMIN_DEFAULT_PASS,
+      mustChangePassword: false,
       phone: '(11) 99999-0000',
       region: 'Matriz / Nacional',
       active: true,
       createdAt: new Date().toISOString(),
     };
     await putInStore(STORES.users, adminUser);
-  } else if (
-    existingAdmin.cpf !== MASTER_ADMIN_LOGIN ||
-    existingAdmin.password !== MASTER_ADMIN_DEFAULT_PASS
-  ) {
-    await putInStore(STORES.users, {
-      ...existingAdmin,
-      cpf: MASTER_ADMIN_LOGIN,
-      password: MASTER_ADMIN_DEFAULT_PASS,
-    });
+  } else {
+    // Migra registros legados ('12345678909' / 'Parceirão' e senhas padrão anteriores) para ADMIN / ADMIN12345
+    const currentLoginKey = normalizeLoginKey(existingAdmin.login || existingAdmin.cpf);
+    const isLegacyLogin =
+      existingAdmin.cpf === MASTER_ADMIN_CPF ||
+      currentLoginKey === 'parceirao';
+    const isLegacyPass =
+      (existingAdmin.password === 'admin123' ||
+        existingAdmin.password === 'parceirao2027') &&
+      !existingAdmin.passwordChangedAt;
+    if (isLegacyLogin || isLegacyPass || !existingAdmin.login) {
+      await putInStore(STORES.users, {
+        ...existingAdmin,
+        cpf: isLegacyLogin ? MASTER_ADMIN_LOGIN : existingAdmin.cpf,
+        login: isLegacyLogin
+          ? MASTER_ADMIN_LOGIN
+          : existingAdmin.login || existingAdmin.cpf,
+        password: isLegacyPass
+          ? MASTER_ADMIN_DEFAULT_PASS
+          : existingAdmin.password,
+      });
+    }
   }
+
+  const existingCommercial = tenantUsers.find(
+    (u) =>
+      u.role === 'commercial' ||
+      normalizeLoginKey(u.login || u.cpf) ===
+        normalizeLoginKey(DEFAULT_COMMERCIAL_LOGIN)
+  );
+  if (!existingCommercial) {
+    const commercialUser: UserProfile = {
+      id: `user_commercial_${tenantId}`,
+      tenantId,
+      role: 'commercial',
+      name: DEFAULT_COMMERCIAL_NAME,
+      cpf: DEFAULT_COMMERCIAL_LOGIN,
+      login: DEFAULT_COMMERCIAL_LOGIN,
+      password: DEFAULT_COMMERCIAL_PASS,
+      mustChangePassword: false,
+      phone: '',
+      region: 'Comercial / Cadastros',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    await putInStore(STORES.users, commercialUser);
+  }
+
+  const existingHr = tenantUsers.find(
+    (u) =>
+      u.role === 'hr' ||
+      normalizeLoginKey(u.login || u.cpf) === normalizeLoginKey(DEFAULT_HR_LOGIN)
+  );
+  if (!existingHr) {
+    const hrUser: UserProfile = {
+      id: `user_hr_${tenantId}`,
+      tenantId,
+      role: 'hr',
+      name: DEFAULT_HR_NAME,
+      cpf: DEFAULT_HR_LOGIN,
+      login: DEFAULT_HR_LOGIN,
+      password: DEFAULT_HR_PASS,
+      mustChangePassword: false,
+      phone: '',
+      region: 'Recursos Humanos / Jornada',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    await putInStore(STORES.users, hrUser);
+  }
+}
+
+export async function ensureSeedData(): Promise<void> {
+  const tenantId = onlyDigits(MASTER_ADMIN_CPF);
+  await ensureCoreAccessesExist(tenantId);
 
   // Seed Fornecedores e Produtos caso ainda não existam
   const existingSuppliers = await getAllFromStore<Supplier>(STORES.suppliers);
@@ -907,6 +981,7 @@ async function pullSnapshotFromServer(
           data.masterData.routes
         ),
       ]);
+      await ensureCoreAccessesExist(tenantId);
     }
 
     if (Array.isArray(data.visits) && data.visits.length > 0) {
@@ -984,61 +1059,68 @@ export const dbService = {
     };
   },
 
-  async authenticate(cpfInput: string, password: string): Promise<UserProfile | null> {
+  async authenticate(
+    loginInput: string,
+    password: string
+  ): Promise<UserProfile | null> {
     await ensureSeedData();
     const masterCpf = onlyDigits(MASTER_ADMIN_CPF);
+    const trimmedInput = loginInput.trim();
+    if (!trimmedInput) return null;
 
-    if (isAdminLoginIdentifier(cpfInput)) {
-      if (password !== MASTER_ADMIN_DEFAULT_PASS) return null;
-      const users = await getAllFromStore<UserProfile>(STORES.users);
-      const existingAdmin = users.find(
-        (u) => u.role === 'admin' && u.tenantId === masterCpf
-      );
-      if (existingAdmin) {
-        if (!existingAdmin.active) {
-          throw new Error('Usuário inativo. Contate o Administrador Master.');
-        }
-        return {
-          ...existingAdmin,
-          cpf: MASTER_ADMIN_LOGIN,
-          password: MASTER_ADMIN_DEFAULT_PASS,
-        };
+    const normalizedLogin = normalizeLoginKey(trimmedInput);
+    const cpfDigits = onlyDigits(trimmedInput);
+    const hasLetters = /[a-zA-ZÀ-ÿ]/.test(trimmedInput);
+
+    const findMatchingUser = (list: UserProfile[]): UserProfile | undefined => {
+      if (hasLetters) {
+        return list.find(
+          (u) =>
+            u.tenantId === masterCpf &&
+            u.role !== 'promoter' &&
+            normalizeLoginKey(u.login || u.cpf) === normalizedLogin
+        );
       }
-      const adminUser: UserProfile = {
-        id: `user_admin_${masterCpf}`,
-        tenantId: masterCpf,
-        role: 'admin',
-        name: MASTER_ADMIN_DEFAULT_NAME,
-        cpf: MASTER_ADMIN_LOGIN,
-        password: MASTER_ADMIN_DEFAULT_PASS,
-        phone: '(11) 99999-0000',
-        region: 'Matriz / Master',
-        active: true,
-        createdAt: new Date().toISOString(),
-      };
-      await putInStore(STORES.users, adminUser);
-      return adminUser;
-    }
-
-    const cpf = onlyDigits(cpfInput);
-    if (!cpf) return null;
+      if (cpfDigits.length === 11) {
+        return (
+          list.find(
+            (u) =>
+              u.tenantId === masterCpf &&
+              u.role === 'promoter' &&
+              u.cpf === cpfDigits
+          ) ||
+          list.find(
+            (u) =>
+              u.tenantId === masterCpf &&
+              normalizeLoginKey(u.login || u.cpf) === normalizedLogin
+          )
+        );
+      }
+      return list.find(
+        (u) =>
+          u.tenantId === masterCpf &&
+          u.role !== 'promoter' &&
+          normalizeLoginKey(u.login || u.cpf) === normalizedLogin
+      );
+    };
 
     let users = await getAllFromStore<UserProfile>(STORES.users);
-    let found = users.find((u) => u.role !== 'admin' && u.cpf === cpf);
+    let found = findMatchingUser(users);
 
-    // Se o usuário ainda não existe localmente ou teve senha alterada pelo Admin no servidor local, atualiza do servidor
+    // Se o usuário ainda não existe localmente ou teve senha alterada/resetada no servidor, busca do servidor
     if (
       (!found || found.password !== password) &&
       (typeof navigator === 'undefined' || navigator.onLine)
     ) {
       await pullSnapshotFromServer(masterCpf);
+      await ensureCoreAccessesExist(masterCpf);
       users = await getAllFromStore<UserProfile>(STORES.users);
-      found = users.find((u) => u.role !== 'admin' && u.cpf === cpf);
+      found = findMatchingUser(users);
     }
 
     if (!found) return null;
     if (!found.active) {
-      throw new Error('Usuário inativo. Contate o Administrador Master.');
+      throw new Error('Usuário inativo. Contate o Administrador.');
     }
     if (found.password !== password) return null;
 
@@ -1046,21 +1128,131 @@ export const dbService = {
   },
 
   async saveUser(user: UserProfile) {
-    await putInStore(STORES.users, user);
-    await queueSync('promoter', 'upsert', user.id);
-    if (user.role === 'promoter') {
-      await recordAdminMutation(
-        user.tenantId,
-        `Promotor atualizado: ${user.name}`
-      );
-    }
+    const normalizedUser: UserProfile = {
+      ...user,
+      login:
+        user.role === 'promoter'
+          ? user.cpf
+          : (user.login || user.cpf).trim(),
+    };
+    await putInStore(STORES.users, normalizedUser);
+    await queueSync('promoter', 'upsert', normalizedUser.id);
+    const roleLabel =
+      normalizedUser.role === 'admin'
+        ? 'Administrador'
+        : normalizedUser.role === 'commercial'
+        ? 'Comercial'
+        : normalizedUser.role === 'hr'
+        ? 'RH'
+        : 'Promotor';
+    await recordAdminMutation(
+      normalizedUser.tenantId,
+      `Acesso (${roleLabel}) atualizado: ${normalizedUser.name}`
+    );
   },
 
   async deleteUser(id: string, tenantId?: string) {
     await deleteFromStore(STORES.users, id);
     if (tenantId) {
-      await recordAdminMutation(tenantId, 'Promotor removido');
+      await recordAdminMutation(tenantId, 'Acesso removido');
     }
+  },
+
+  async changeOwnPassword(
+    userId: string,
+    tenantId: string,
+    currentPassword: string,
+    newPassword: string,
+    skipCurrentCheck = false
+  ): Promise<UserProfile> {
+    const users = await getAllFromStore<UserProfile>(STORES.users);
+    const target = users.find((u) => u.id === userId && u.tenantId === tenantId);
+    if (!target) {
+      throw new Error('Usuário não encontrado na base local.');
+    }
+    if (!skipCurrentCheck && target.password !== currentPassword) {
+      throw new Error('A senha atual informada está incorreta.');
+    }
+    const cleanNew = newPassword.trim();
+    if (cleanNew.length < 5) {
+      throw new Error('A nova senha deve ter pelo menos 5 caracteres.');
+    }
+
+    const updated: UserProfile = {
+      ...target,
+      password: cleanNew,
+      mustChangePassword: false,
+      passwordChangedAt: new Date().toISOString(),
+    };
+    await putInStore(STORES.users, updated);
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      const apiBase = getApiBaseUrl();
+      try {
+        const res = await fetch(`${apiBase}/api/sync/${tenantId}/user-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: updated.id,
+            currentPassword: skipCurrentCheck ? undefined : currentPassword,
+            newPassword: cleanNew,
+            userSnapshot: updated,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            adminVersion?: number;
+            lastUpdatedAt?: string;
+            lastUpdatedSummary?: string;
+          };
+          if (typeof data.adminVersion === 'number' && data.adminVersion > 0) {
+            saveLocalAdminMeta({
+              tenantId,
+              adminVersion: data.adminVersion,
+              lastUpdatedAt: data.lastUpdatedAt || new Date().toISOString(),
+              lastUpdatedSummary:
+                data.lastUpdatedSummary || 'Senha atualizada pelo usuário',
+            });
+          }
+        }
+      } catch {
+        // Mantém salvo localmente e sincroniza na próxima conexão
+      }
+    }
+
+    broadcastSyncUpdate(tenantId);
+    return updated;
+  },
+
+  async resetUserPassword(
+    targetUserId: string,
+    tenantId: string,
+    temporaryPassword: string
+  ): Promise<UserProfile> {
+    const users = await getAllFromStore<UserProfile>(STORES.users);
+    const target = users.find(
+      (u) => u.id === targetUserId && u.tenantId === tenantId
+    );
+    if (!target) {
+      throw new Error('Usuário não encontrado.');
+    }
+    const cleanTemp = temporaryPassword.trim();
+    if (cleanTemp.length < 4) {
+      throw new Error('Informe uma senha temporária com ao menos 4 caracteres.');
+    }
+
+    const updated: UserProfile = {
+      ...target,
+      password: cleanTemp,
+      mustChangePassword: true,
+      passwordChangedAt: new Date().toISOString(),
+    };
+    await putInStore(STORES.users, updated);
+    await recordAdminMutation(
+      tenantId,
+      `Senha resetada para ${updated.name}`
+    );
+    return updated;
   },
 
   async savePdv(pdv: PDV) {
@@ -1203,8 +1395,8 @@ export const dbService = {
           const hasAdminUpdate = serverMeta.adminVersion > localMeta.adminVersion;
           const hasVisitsUpdate = serverVisitsVersion > localVisitsVersion;
 
-          if (hasAdminUpdate || (user.role === 'admin' && hasVisitsUpdate)) {
-            if (user.role === 'admin') {
+          if (hasAdminUpdate || (isBackofficeRole(user.role) && hasVisitsUpdate)) {
+            if (isBackofficeRole(user.role)) {
               const pulled = await pullSnapshotFromServer(tenantId);
               if (pulled) {
                 localMeta = pulled;
@@ -1225,7 +1417,7 @@ export const dbService = {
           }
 
           if (
-            user.role === 'admin' &&
+            isBackofficeRole(user.role) &&
             localMeta.adminVersion > serverMeta.adminVersion
           ) {
             await pushAdminSnapshotToServer(

@@ -33,6 +33,7 @@ export function PromoterManager({
   const [phone, setPhone] = useState('');
   const [region, setRegion] = useState('');
   const [active, setActive] = useState(true);
+  const [mustChangePassword, setMustChangePassword] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const openNew = () => {
@@ -43,6 +44,7 @@ export function PromoterManager({
     setPhone('');
     setRegion('');
     setActive(true);
+    setMustChangePassword(true);
     setError(null);
     setModalOpen(true);
   };
@@ -55,6 +57,7 @@ export function PromoterManager({
     setPhone(p.phone);
     setRegion(p.region);
     setActive(p.active);
+    setMustChangePassword(Boolean(p.mustChangePassword));
     setError(null);
     setModalOpen(true);
   };
@@ -77,7 +80,10 @@ export function PromoterManager({
       role: 'promoter',
       name: name.trim(),
       cpf: rawCpf,
+      login: rawCpf,
       password,
+      mustChangePassword,
+      passwordChangedAt: editing?.passwordChangedAt,
       phone,
       region: region.trim() || 'Geral',
       active,
@@ -118,7 +124,10 @@ export function PromoterManager({
         role: 'promoter',
         name: nome,
         cpf: rawCpf,
+        login: rawCpf,
         password: senha,
+        mustChangePassword: existing ? Boolean(existing.mustChangePassword) : true,
+        passwordChangedAt: existing?.passwordChangedAt,
         phone: r['telefone'] ? formatPhone(r['telefone']) : '',
         region: (r['regiao'] || 'Geral').trim(),
         active: isActive,
@@ -329,15 +338,26 @@ export function PromoterManager({
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={active}
-                onChange={(e) => setActive(e.target.checked)}
-                className="w-4 h-4 rounded accent-[#10B981]"
-              />
-              Promotor ativo para acesso em campo
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={(e) => setActive(e.target.checked)}
+                  className="w-4 h-4 rounded accent-[#10B981]"
+                />
+                Promotor ativo para acesso em campo
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mustChangePassword}
+                  onChange={(e) => setMustChangePassword(e.target.checked)}
+                  className="w-4 h-4 rounded accent-[#F97316]"
+                />
+                Exigir criação de senha pessoal no 1º acesso
+              </label>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
