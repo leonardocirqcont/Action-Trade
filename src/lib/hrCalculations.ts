@@ -2,8 +2,15 @@ import type { PDV, RoutePlan, UserProfile, VisitExecution } from '@/src/types/ac
 
 export type WeeklyWorkloadHours = 44 | 40 | 36;
 
+export type WorkSchedulePattern =
+  | '5x2_mon_fri'
+  | '5x2_tue_sat'
+  | '6x1_mon_sat_4h'
+  | '6x1_mon_sat_even';
+
 export interface HrLaborConfig {
   weeklyHours: WeeklyWorkloadHours;
+  schedulePattern: WorkSchedulePattern;
   dailyToleranceMinutes: number; // Art. 58 §1º CLT (padrão 10 min/dia)
   standardBreakMinutes: number; // Art. 71 CLT (padrão 60 min para jornada > 6h)
 }
@@ -12,7 +19,7 @@ export interface HrDailyRecord {
   date: string;
   weekdayIndex: number; // 0=Dom .. 6=Sáb
   weekdayShort: string;
-  isRestDay5x2: boolean; // Sáb ou Dom na escala 5x2 padrão
+  isRestDay5x2: boolean; // Dia de folga / DSR conforme escala selecionada
   promoterId: string;
   promoterName: string;
   promoterCpf: string;
@@ -26,7 +33,7 @@ export interface HrDailyRecord {
   netWorkedMinutes: number;
   targetMinutes: number;
   bankBalanceMinutes: number; // Saldo diário no Banco de Horas (+ crédito / - débito)
-  dsrExtraMinutes: number; // Horas trabalhadas em folga/DSR 5x2
+  dsrExtraMinutes: number; // Horas trabalhadas em folga/DSR
   confirmedGpsCount: number;
   outsideGpsCount: number;
   alerts: string[];
@@ -70,6 +77,7 @@ export interface HrWeeklyScheduleRow {
   promoter: UserProfile;
   weekDays: HrWeeklyDayCell[];
   daysWorkedCount: number;
+  maxWorkdaysPerWeek: number;
   restDaysWorkedCount: number;
   totalNetMinutes: number;
   weeklyTargetMinutes: number;
@@ -80,10 +88,65 @@ export interface HrWeeklyScheduleRow {
 
 const WEEKDAY_SHORTS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-export function getDailyTargetMinutes(weeklyHours: WeeklyWorkloadHours): number {
-  if (weeklyHours === 44) return 528; // 8h48/dia Seg-Sex = 44h/sem
-  if (weeklyHours === 40) return 480; // 8h00/dia Seg-Sex = 40h/sem
-  return 432; // 7h12/dia Seg-Sex = 36h/sem
+export function isScheduleRestDay(
+  weekdayIndex: number,
+  pattern: WorkSchedulePattern = '5x2_mon_fri'
+): boolean {
+  if (pattern === '5x2_mon_fri') {
+    return weekdayIndex === 0 || weekdayIndex === 6; // Dom e Sáb
+  }
+  if (pattern === '5x2_tue_sat') {
+    return weekdayIndex === 0 || weekdayIndex === 1; // Dom e Seg (Sábado útil)
+  }
+  // Escala 6x1 (Seg a Sáb): apenas Domingo é DSR/folga
+  return weekdayIndex === 0;
+}
+
+export function getScheduleMaxWorkdays(
+  pattern: WorkSchedulePattern = '5x2_mon_fri'
+): number {
+  return pattern.startsWith('6x1') ? 6 : 5;
+}
+
+export function getScheduleShortLabel(
+  pattern: WorkSchedulePattern = '5x2_mon_fri'
+): string {
+  switch (pattern) {
+    case '5x2_mon_fri':
+      return 'Escala 5x2 (Seg–Sex)';
+    case '5x2_tue_sat':
+      return 'Escala 5x2 (Ter–Sáb)';
+    case '6x1_mon_sat_4h':
+      return 'Escala 6x1 (Seg–Sáb · Sáb 4h)';
+    case '6x1_mon_sat_even':
+      return 'Escala 6x1 (Seg–Sáb · Carga Igual)';
+  }
+}
+
+export function getDailyTargetMinutes(
+  weeklyHours: WeeklyWorkloadHours,
+  weekdayIndex = 1,
+  pattern: WorkSchedulePattern = '5x2_mon_fri'
+): number {
+  if (isScheduleRestDay(weekdayIndex, pattern)) return 0;
+
+  if (pattern === '5x2_mon_fri' || pattern === '5x2_tue_sat') {
+    if (weeklyHours === 44) return 528; // 8h48/dia
+    if (weeklyHours === 40) return 480; // 8h00/dia
+    return 432; // 7h12/dia
+  }
+
+  if (pattern === '6x1_mon_sat_4h') {
+    if (weekdayIndex === 6) return 240; // Sábado 4h00
+    if (weeklyHours === 44) return 480; // 8h00/dia Seg–Sex (+ 4h Sáb = 44h)
+    if (weeklyHours === 40) return 432; // 7h12/dia Seg–Sex (+ 4h Sáb = 40h)
+    return 384; // 6h24/dia Seg–Sex (+ 4h Sáb = 36h)
+  }
+
+  // 6x1_mon_sat_even (6 dias iguais Seg–Sáb)
+  if (weeklyHours === 44) return 440; // 7h20/dia
+  if (weeklyHours === 40) return 400; // 6h40/dia
+  return 360; // 6h00/dia
 }
 
 export function formatMinutesAsHours(totalMinutes: number, showSign = false): string {
@@ -135,8 +198,6 @@ export function buildHrDailyRecords(
   pdvs: PDV[],
   config: HrLaborConfig
 ): HrDailyRecord[] {
-  const dailyTarget = getDailyTargetMinutes(config.weeklyHours);
-
   // Agrupa por promoterId + date
   const grouped = new Map<string, VisitExecution[]>();
   for (const v of visits) {
@@ -147,6 +208,7 @@ export function buildHrDailyRecords(
   }
 
   const rawRecords: HrDailyRecord[] = [];
+  const scheduleLabel = getScheduleShortLabel(config.schedulePattern);
 
   for (const [, dayVisits] of grouped.entries()) {
     const sorted = [...dayVisits].sort((a, b) =>
@@ -156,13 +218,14 @@ export function buildHrDailyRecords(
     const dt = new Date(`${first.date}T12:00:00`);
     const weekdayIndex = Number.isNaN(dt.getTime()) ? 1 : dt.getDay();
     const weekdayShort = WEEKDAY_SHORTS[weekdayIndex] || '-';
-    const isRestDay5x2 = weekdayIndex === 0 || weekdayIndex === 6;
+    const isRestDay5x2 = isScheduleRestDay(weekdayIndex, config.schedulePattern);
 
     let firstCheckInAt: string | undefined;
     let lastCheckOutAt: string | undefined;
     let inStoreMinutes = 0;
     let confirmedGpsCount = 0;
     let outsideGpsCount = 0;
+    let simulatedGpsCount = 0;
 
     for (const v of sorted) {
       if (v.checkInAt && (!firstCheckInAt || v.checkInAt < firstCheckInAt)) {
@@ -188,12 +251,16 @@ export function buildHrDailyRecords(
 
       const pdv = pdvs.find((p) => p.id === v.pdvId);
       const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
-      const geoConfirmed =
-        Boolean(v.checkInGeo) &&
-        (v.checkInDistanceMeters === undefined ||
-          v.checkInDistanceMeters <= tolerance);
-      if (geoConfirmed) confirmedGpsCount += 1;
-      else outsideGpsCount += 1;
+      if (v.checkInGpsSimulated) {
+        simulatedGpsCount += 1;
+      } else {
+        const geoConfirmed =
+          Boolean(v.checkInGeo) &&
+          (v.checkInDistanceMeters === undefined ||
+            v.checkInDistanceMeters <= tolerance);
+        if (geoConfirmed) confirmedGpsCount += 1;
+        else outsideGpsCount += 1;
+      }
     }
 
     let grossMinutes = inStoreMinutes;
@@ -241,7 +308,11 @@ export function buildHrDailyRecords(
     }
 
     const netWorkedMinutes = Math.max(0, grossMinutes - breakMinutes);
-    const targetMinutes = isRestDay5x2 ? 0 : dailyTarget;
+    const targetMinutes = getDailyTargetMinutes(
+      config.weeklyHours,
+      weekdayIndex,
+      config.schedulePattern
+    );
     const rawDiff = netWorkedMinutes - targetMinutes;
 
     let bankBalanceMinutes = 0;
@@ -251,7 +322,7 @@ export function buildHrDailyRecords(
       bankBalanceMinutes = netWorkedMinutes;
       dsrExtraMinutes = netWorkedMinutes;
       if (netWorkedMinutes > 0) {
-        alerts.push('Trabalho em dia de folga/DSR (Escala 5x2)');
+        alerts.push(`Trabalho em dia de folga/DSR (${scheduleLabel})`);
       }
     } else {
       // Art. 58 §1º CLT: tolerância de até 10 min diários (5 na entrada + 5 na saída)
@@ -264,6 +335,9 @@ export function buildHrDailyRecords(
 
     if (outsideGpsCount > 0) {
       alerts.push(`${outsideGpsCount} ponto(s) fora do raio GPS`);
+    }
+    if (simulatedGpsCount > 0) {
+      alerts.push(`${simulatedGpsCount} ponto(s) com GPS simulado (fallback)`);
     }
 
     rawRecords.push({
@@ -331,12 +405,21 @@ export function buildHrPromoterBankSummaries(
   endDate: string,
   config: HrLaborConfig
 ): HrPromoterBankSummary[] {
-  const dailyTarget = getDailyTargetMinutes(config.weeklyHours);
   const allDates = enumerateDatesISO(startDate, endDate);
-  const scheduledWorkdaysInPeriod = allDates.filter((d) => {
+  let scheduledWorkdaysInPeriod = 0;
+  let totalTargetMinutes = 0;
+
+  for (const d of allDates) {
     const day = new Date(`${d}T12:00:00`).getDay();
-    return day !== 0 && day !== 6;
-  }).length;
+    if (!isScheduleRestDay(day, config.schedulePattern)) {
+      scheduledWorkdaysInPeriod += 1;
+      totalTargetMinutes += getDailyTargetMinutes(
+        config.weeklyHours,
+        day,
+        config.schedulePattern
+      );
+    }
+  }
 
   return promoters
     .map((p) => {
@@ -359,7 +442,6 @@ export function buildHrPromoterBankSummaries(
         (acc, r) => acc + r.dsrExtraMinutes,
         0
       );
-      const totalTargetMinutes = scheduledWorkdaysInPeriod * dailyTarget;
       const totalBankBalanceMinutes = recs.reduce(
         (acc, r) => acc + r.bankBalanceMinutes,
         0
@@ -414,11 +496,17 @@ export function buildHrWeeklySchedule(
   );
   const dailyRecords = buildHrDailyRecords(weekVisits, pdvs, config);
   const weeklyTargetMinutes = config.weeklyHours * 60;
+  const maxWorkdaysPerWeek = getScheduleMaxWorkdays(config.schedulePattern);
+  const scheduleLabel = getScheduleShortLabel(config.schedulePattern);
 
   return promoters
     .map((promoter) => {
-      const cells: HrWeeklyDayCell[] = weekDates.map((dateIso, idx) => {
-        const isRestDay = idx >= 5; // Sáb (5) e Dom (6) = Folga 5x2
+      const cells: HrWeeklyDayCell[] = weekDates.map((dateIso) => {
+        const weekdayIndex = new Date(`${dateIso}T12:00:00`).getDay();
+        const isRestDay = isScheduleRestDay(
+          weekdayIndex,
+          config.schedulePattern
+        );
         const route = routes.find(
           (r) => r.promoterId === promoter.id && r.date === dateIso
         );
@@ -436,7 +524,6 @@ export function buildHrWeeklySchedule(
           status = 'planned_pending';
         }
 
-        const weekdayIndex = new Date(`${dateIso}T12:00:00`).getDay();
         return {
           date: dateIso,
           weekdayShort: WEEKDAY_SHORTS[weekdayIndex] || '',
@@ -465,12 +552,12 @@ export function buildHrWeeklySchedule(
       const weeklyBalanceMinutes = totalNetMinutes - weeklyTargetMinutes;
 
       const rowAlerts = Array.from(new Set(cells.flatMap((c) => c.alerts)));
-      if (daysWorkedCount > 5) {
+      if (daysWorkedCount > maxWorkdaysPerWeek) {
         rowAlerts.unshift(
-          `Violação Escala 5x2: ${daysWorkedCount} dias trabalhados na semana`
+          `Violação ${scheduleLabel}: ${daysWorkedCount} dias trabalhados na semana`
         );
       }
-      if (restDaysWorkedCount > 0 && daysWorkedCount <= 5) {
+      if (restDaysWorkedCount > 0 && daysWorkedCount <= maxWorkdaysPerWeek) {
         rowAlerts.unshift('Trabalho registrado em dia de folga/DSR');
       }
 
@@ -478,12 +565,13 @@ export function buildHrWeeklySchedule(
         promoter,
         weekDays: cells,
         daysWorkedCount,
+        maxWorkdaysPerWeek,
         restDaysWorkedCount,
         totalNetMinutes,
         weeklyTargetMinutes,
         weeklyBalanceMinutes,
         compliant5x2:
-          daysWorkedCount <= 5 &&
+          daysWorkedCount <= maxWorkdaysPerWeek &&
           restDaysWorkedCount === 0 &&
           rowAlerts.length === 0,
         alerts: rowAlerts,

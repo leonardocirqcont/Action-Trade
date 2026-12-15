@@ -17,6 +17,7 @@ import {
   triggerBrowserDownload,
   type WhatsAppShareResult,
 } from '@/src/lib/exportUtils';
+import { sanitizeFileNamePart } from '@/src/lib/validators';
 import type {
   OrderSuggestion,
   OrderSuggestionItem,
@@ -158,10 +159,7 @@ export function OrderSuggestionPanel({
     const mergedItems = buildInitialItems(false);
     const next: OrderSuggestion = {
       ...currentSuggestion,
-      items:
-        visit.orderSuggestion && visit.orderSuggestion.items.length > 0
-          ? visit.orderSuggestion.items
-          : mergedItems,
+      items: mergedItems,
       ...patch,
     };
     await onUpdateOrderSuggestion(next);
@@ -233,7 +231,7 @@ export function OrderSuggestionPanel({
       const blob = buildOrderSuggestionPdfBlob(
         buildVisitWithCurrentSuggestion()
       );
-      const fileName = `ACTION_Pedido_${visit.pdvName.replace(/\s+/g, '_')}_${
+      const fileName = `ACTION_Pedido_${sanitizeFileNamePart(visit.pdvName, 'PDV')}_${
         visit.date
       }.pdf`;
       triggerBrowserDownload(blob, fileName);
@@ -249,7 +247,7 @@ export function OrderSuggestionPanel({
       const blob = buildOrderSuggestionPdfBlob(
         buildVisitWithCurrentSuggestion()
       );
-      const fileName = `ACTION_Pedido_${visit.pdvName.replace(/\s+/g, '_')}_${
+      const fileName = `ACTION_Pedido_${sanitizeFileNamePart(visit.pdvName, 'PDV')}_${
         visit.date
       }.pdf`;
       const summary = `*ACTION - Sugestão de Pedido*\nPDV: ${visit.pdvName}\nPromotor: ${visit.promoterName}\nItens sugeridos: ${itemsWithOrder} (${totalSuggestedUnits} un/cx)\nGerente: ${

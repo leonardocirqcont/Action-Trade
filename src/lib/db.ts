@@ -178,6 +178,85 @@ function visitsVersionKey(tenantId: string) {
   return `action_visits_sync_version_${tenantId}`;
 }
 
+function adminDirtyKey(tenantId: string) {
+  return `action_admin_dirty_${tenantId}`;
+}
+
+function pendingPasswordPrefix(tenantId: string) {
+  return `action_pending_pwd_${tenantId}_`;
+}
+
+interface PendingPasswordUpdate {
+  userId: string;
+  currentPassword?: string;
+  newPassword: string;
+  userSnapshot: UserProfile;
+}
+
+function isAdminDirty(tenantId: string): boolean {
+  try {
+    return localStorage.getItem(adminDirtyKey(tenantId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setAdminDirty(tenantId: string, dirty: boolean) {
+  try {
+    if (dirty) {
+      localStorage.setItem(adminDirtyKey(tenantId), '1');
+    } else {
+      localStorage.removeItem(adminDirtyKey(tenantId));
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function savePendingPasswordUpdate(
+  tenantId: string,
+  payload: PendingPasswordUpdate
+) {
+  try {
+    localStorage.setItem(
+      `${pendingPasswordPrefix(tenantId)}${payload.userId}`,
+      JSON.stringify(payload)
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+function removePendingPasswordUpdate(tenantId: string, userId: string) {
+  try {
+    localStorage.removeItem(`${pendingPasswordPrefix(tenantId)}${userId}`);
+  } catch {
+    // Ignore
+  }
+}
+
+function getPendingPasswordUpdates(tenantId: string): PendingPasswordUpdate[] {
+  const list: PendingPasswordUpdate[] = [];
+  const prefix = pendingPasswordPrefix(tenantId);
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw) as PendingPasswordUpdate;
+          if (parsed?.userId && parsed?.newPassword) {
+            list.push(parsed);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return list;
+}
+
 function getLocalVisitsVersion(tenantId: string): number {
   try {
     const raw = localStorage.getItem(visitsVersionKey(tenantId));
@@ -522,10 +601,67 @@ async function pushAdminSnapshotToServer(
         data.lastUpdatedSummary || localMeta.lastUpdatedSummary,
     };
     saveLocalAdminMeta(mergedMeta);
+    setAdminDirty(tenantId, false);
+
+    // Limpa fila local de entidades administrativas já enviadas no snapshot completo
+    const queue = await getAllFromStore<SyncQueueItem>(STORES.syncQueue);
+    for (const q of queue) {
+      if (q.entity !== 'visit') {
+        await deleteFromStore(STORES.syncQueue, q.id);
+      }
+    }
+
     broadcastSyncUpdate(tenantId);
     return mergedMeta;
   } catch {
     return null;
+  }
+}
+
+async function flushPendingPasswordUpdates(tenantId: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const pendingList = getPendingPasswordUpdates(tenantId);
+  if (pendingList.length === 0) return;
+  const apiBase = getApiBaseUrl();
+
+  for (const item of pendingList) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(`${apiBase}/api/sync/${tenantId}/user-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify(item),
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = (await res.json()) as {
+          adminVersion?: number;
+          lastUpdatedAt?: string;
+          lastUpdatedSummary?: string;
+          pending?: boolean;
+        };
+        if (typeof data.adminVersion === 'number' && data.adminVersion > 0) {
+          saveLocalAdminMeta({
+            tenantId,
+            adminVersion: data.adminVersion,
+            lastUpdatedAt: data.lastUpdatedAt || new Date().toISOString(),
+            lastUpdatedSummary:
+              data.lastUpdatedSummary || 'Senha atualizada pelo usuário',
+          });
+          removePendingPasswordUpdate(tenantId, item.userId);
+        } else if (!data.pending) {
+          removePendingPasswordUpdate(tenantId, item.userId);
+        }
+      } else if (res.status === 400 || res.status === 403 || res.status === 404) {
+        // Rejeitado definitivamente pelo servidor; remove para não entrar em loop
+        removePendingPasswordUpdate(tenantId, item.userId);
+      }
+    } catch {
+      // Mantém pendente até a próxima reconexão
+    }
   }
 }
 
@@ -538,6 +674,7 @@ async function recordAdminMutation(tenantId: string, summary: string) {
     lastUpdatedSummary: summary,
   };
   saveLocalAdminMeta(nextMeta);
+  setAdminDirty(tenantId, true);
   broadcastSyncUpdate(tenantId);
 
   if (pushDebounceTimer) clearTimeout(pushDebounceTimer);
@@ -1186,24 +1323,28 @@ export const dbService = {
     };
     await putInStore(STORES.users, updated);
 
+    const pendingPayload: PendingPasswordUpdate = {
+      userId: updated.id,
+      currentPassword: skipCurrentCheck ? undefined : currentPassword,
+      newPassword: cleanNew,
+      userSnapshot: updated,
+    };
+    savePendingPasswordUpdate(tenantId, pendingPayload);
+
     if (typeof navigator === 'undefined' || navigator.onLine) {
       const apiBase = getApiBaseUrl();
       try {
         const res = await fetch(`${apiBase}/api/sync/${tenantId}/user-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userId: updated.id,
-            currentPassword: skipCurrentCheck ? undefined : currentPassword,
-            newPassword: cleanNew,
-            userSnapshot: updated,
-          }),
+          body: JSON.stringify(pendingPayload),
         });
         if (res.ok) {
           const data = (await res.json()) as {
             adminVersion?: number;
             lastUpdatedAt?: string;
             lastUpdatedSummary?: string;
+            pending?: boolean;
           };
           if (typeof data.adminVersion === 'number' && data.adminVersion > 0) {
             saveLocalAdminMeta({
@@ -1213,10 +1354,13 @@ export const dbService = {
               lastUpdatedSummary:
                 data.lastUpdatedSummary || 'Senha atualizada pelo usuário',
             });
+            removePendingPasswordUpdate(tenantId, updated.id);
+          } else if (!data.pending) {
+            removePendingPasswordUpdate(tenantId, updated.id);
           }
         }
       } catch {
-        // Mantém salvo localmente e sincroniza na próxima conexão
+        // Mantém salvo em pendingPasswordUpdate para reenviar assim que reconectar
       }
     }
 
@@ -1362,6 +1506,9 @@ export const dbService = {
     let visitsUpdatedFromServer = false;
 
     if (typeof navigator === 'undefined' || navigator.onLine) {
+      // Reenvia senhas alteradas offline antes de puxar o snapshot do servidor
+      await flushPendingPasswordUpdates(tenantId);
+
       // Se houver visitas locais ainda não sincronizadas (ex: coletadas offline no APK), envia assim que houver conexão
       if (user.role === 'promoter') {
         const allLocalVisits = await getAllFromStore<VisitExecution>(
@@ -1372,6 +1519,16 @@ export const dbService = {
         );
         if (hasPendingVisits) {
           await pushVisitsToServer(tenantId);
+        }
+      } else if (isBackofficeRole(user.role) && isAdminDirty(tenantId)) {
+        // Alterações feitas offline no backoffice têm prioridade e devem subir antes do pull
+        const pushedMeta = await pushAdminSnapshotToServer(
+          tenantId,
+          localMeta.lastUpdatedSummary,
+          true
+        );
+        if (pushedMeta) {
+          localMeta = pushedMeta;
         }
       }
 
@@ -1418,12 +1575,13 @@ export const dbService = {
 
           if (
             isBackofficeRole(user.role) &&
-            localMeta.adminVersion > serverMeta.adminVersion
+            (localMeta.adminVersion > serverMeta.adminVersion ||
+              isAdminDirty(tenantId))
           ) {
             await pushAdminSnapshotToServer(
               tenantId,
               localMeta.lastUpdatedSummary,
-              false
+              isAdminDirty(tenantId)
             );
           }
         }
@@ -1479,12 +1637,24 @@ export const dbService = {
       );
     }
 
+    await flushPendingPasswordUpdates(tenantId);
+
     if (user.role === 'promoter') {
       // 1. Envia visitas locais pendentes do promotor para o servidor
-      await pushVisitsToServer(tenantId);
+      const pushed = await pushVisitsToServer(tenantId);
+      if (!pushed) {
+        throw new Error(
+          'Não foi possível enviar os apontamentos ao servidor. Verifique o endereço do servidor ou a conexão.'
+        );
+      }
 
       // 2. Baixa última versão dos cadastros/roteiros/pesquisas publicados pelo Admin
-      await pullSnapshotFromServer(tenantId);
+      const pulled = await pullSnapshotFromServer(tenantId);
+      if (!pulled) {
+        throw new Error(
+          'Não foi possível baixar as atualizações do servidor. Tente novamente em instantes.'
+        );
+      }
 
       // 3. Limpa fila de envio local e marca visitas como sincronizadas
       await this.flushSyncQueue();
@@ -1509,14 +1679,22 @@ export const dbService = {
       };
     }
 
-    // Admin: envia alterações pendentes ao servidor e puxa visitas dos promotores
+    // Backoffice: envia alterações pendentes (se houver) ao servidor e puxa visitas dos promotores
     const localMeta = getLocalAdminMeta(tenantId);
-    await pushAdminSnapshotToServer(
-      tenantId,
-      localMeta.lastUpdatedSummary,
-      false
-    );
-    await pullSnapshotFromServer(tenantId);
+    const dirty = isAdminDirty(tenantId);
+    if (dirty || localMeta.adminVersion > 0) {
+      await pushAdminSnapshotToServer(
+        tenantId,
+        localMeta.lastUpdatedSummary,
+        dirty
+      );
+    }
+    const pulled = await pullSnapshotFromServer(tenantId);
+    if (!pulled) {
+      throw new Error(
+        'Servidor inacessível no momento. Verifique se o servidor está ativo na rede.'
+      );
+    }
     await this.flushSyncQueue();
 
     const now = new Date().toISOString();

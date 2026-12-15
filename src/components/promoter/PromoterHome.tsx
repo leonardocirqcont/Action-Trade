@@ -113,7 +113,10 @@ export function PromoterHome({
                   </div>
                   <div className="text-xs text-slate-500 font-mono tabular-nums">
                     {formatTimeBR(v.checkInAt)} → {formatTimeBR(v.checkOutAt)} ·{' '}
-                    {v.photos.length} foto(s)
+                    {v.photos.length +
+                      (v.competitorEntries?.filter((c) => Boolean(c.photoDataUrl))
+                        .length || 0)}{' '}
+                    foto(s)
                   </div>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
@@ -242,7 +245,15 @@ export function PromoterHome({
 
   const confirmCheckIn = () => {
     if (!geoConfirmModal) return;
-    const { pdv, order, routeId, survey, geo, distance } = geoConfirmModal;
+    const {
+      pdv,
+      order,
+      routeId,
+      survey,
+      geo,
+      distance,
+      simulatedFallback,
+    } = geoConfirmModal;
 
     const newVisit: VisitExecution = {
       id: `visit_${user.id}_${pdv.id}_${today}_${Date.now()}`,
@@ -264,6 +275,7 @@ export function PromoterHome({
       checkInAt: new Date().toISOString(),
       checkInGeo: geo,
       checkInDistanceMeters: distance,
+      checkInGpsSimulated: simulatedFallback,
       surveyTemplateId: survey.id,
       surveyTitle: survey.title,
       surveyCategory: survey.surveyCategory,
@@ -391,7 +403,7 @@ export function PromoterHome({
 
             return (
               <div
-                key={pdv.id}
+                key={`${stop.routeId}_${stop.order}_${pdv.id}`}
                 className={`bg-white rounded-2xl border p-4 flex flex-col justify-between gap-4 transition ${
                   status === 'in_progress'
                     ? 'border-[#F97316] ring-2 ring-orange-100'
@@ -470,7 +482,10 @@ export function PromoterHome({
                     ) : !isSequenceUnlocked ? (
                       <>
                         <Lock className="w-4 h-4" />
-                        <span>Conclua a Loja #{stop.order - 1} primeiro</span>
+                        <span>
+                          Conclua a Loja #{previousStop?.order ?? stop.order - 1}{' '}
+                          primeiro
+                        </span>
                       </>
                     ) : checkingInPdvId === pdv.id ? (
                       <>

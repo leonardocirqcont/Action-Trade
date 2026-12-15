@@ -21,8 +21,10 @@ import {
   buildHrWeeklySchedule,
   formatMinutesAsHours,
   getMondayOfWeekISO,
+  getScheduleShortLabel,
   type HrLaborConfig,
   type WeeklyWorkloadHours,
+  type WorkSchedulePattern,
 } from '@/src/lib/hrCalculations';
 import {
   buildHrWeeklyScheduleExcelBlob,
@@ -59,6 +61,8 @@ export function HrReportsCenter({
   routes,
 }: HrReportsCenterProps) {
   const [activeTab, setActiveTab] = useState<HrReportTab>('schedule_5x2');
+  const [schedulePattern, setSchedulePattern] =
+    useState<WorkSchedulePattern>('6x1_mon_sat_4h');
   const [weeklyHours, setWeeklyHours] = useState<WeeklyWorkloadHours>(44);
   const [dailyToleranceMinutes, setDailyToleranceMinutes] = useState(10);
   const [standardBreakMinutes, setStandardBreakMinutes] = useState(60);
@@ -76,13 +80,19 @@ export function HrReportsCenter({
     null
   );
 
+  const scheduleLabel = useMemo(
+    () => getScheduleShortLabel(schedulePattern),
+    [schedulePattern]
+  );
+
   const laborConfig: HrLaborConfig = useMemo(
     () => ({
       weeklyHours,
+      schedulePattern,
       dailyToleranceMinutes,
       standardBreakMinutes,
     }),
-    [weeklyHours, dailyToleranceMinutes, standardBreakMinutes]
+    [weeklyHours, schedulePattern, dailyToleranceMinutes, standardBreakMinutes]
   );
 
   const filteredPromoters = useMemo(
@@ -140,19 +150,36 @@ export function HrReportsCenter({
     [filteredPromoters, dailyRecords, startDate, endDate, laborConfig]
   );
 
+  const dateRangeInvalid =
+    activeTab !== 'schedule_5x2' &&
+    Boolean(startDate && endDate && startDate > endDate);
+
   // 3. Check-in e Check-out (Detalhamento PDV + GPS)
   const checkinRows = useMemo(() => {
     return filteredVisits.map((v) => {
       const pdv = pdvs.find((p) => p.id === v.pdvId);
       const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
       const dist = v.checkInDistanceMeters;
+      const isSimulated = Boolean(v.checkInGpsSimulated);
       const geoConfirmed =
-        Boolean(v.checkInGeo) && (dist === undefined || dist <= tolerance);
+        !isSimulated &&
+        Boolean(v.checkInGeo) &&
+        (dist === undefined || dist <= tolerance);
+      const gpsStatus: 'confirmed' | 'simulated' | 'outside' | 'missing' =
+        !v.checkInGeo
+          ? 'missing'
+          : isSimulated
+          ? 'simulated'
+          : geoConfirmed
+          ? 'confirmed'
+          : 'outside';
+
       return {
         visit: v,
         tolerance,
         dist,
         geoConfirmed,
+        gpsStatus,
       };
     });
   }, [filteredVisits, pdvs]);
@@ -160,14 +187,15 @@ export function HrReportsCenter({
   const handleExportSchedule = () => {
     const blob = buildHrWeeklyScheduleExcelBlob(
       weeklyScheduleRows,
-      weekMondayIso
+      weekMondayIso,
+      scheduleLabel
     );
     triggerBrowserDownload(
       blob,
-      `ACTION_RH_Escala_Semanal_5x2_${weekMondayIso}.xlsx`
+      `ACTION_RH_Escala_Semanal_${weekMondayIso}.xlsx`
     );
     setFeedback(
-      `Planilha de Escala Semanal 5x2 exportada (semana de ${formatDateBR(
+      `Planilha de ${scheduleLabel} exportada (semana de ${formatDateBR(
         weekMondayIso
       )}).`
     );
@@ -177,7 +205,8 @@ export function HrReportsCenter({
     const blob = buildHrWorkedHoursBankExcelBlob(
       bankSummaries,
       dailyRecords,
-      weeklyHours
+      weeklyHours,
+      scheduleLabel
     );
     triggerBrowserDownload(
       blob,
@@ -219,11 +248,12 @@ export function HrReportsCenter({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-[#0F172A] tracking-tight">
-            Portal RH · Ponto, Jornada e Escala 5x2
+            Portal RH · Ponto, Jornada e Escalas
           </h1>
           <p className="text-sm text-slate-500">
-            Controle de Banco de Horas, Jornada Diária e Escala 5x2 conforme
-            normas trabalhistas (CLT / Portaria MTP 671)
+            Controle de Banco de Horas, Jornada Diária e Escalas (Seg–Sex /
+            Seg–Sáb / Ter–Sáb) conforme normas trabalhistas (CLT / Portaria MTP
+            671)
           </p>
         </div>
 
@@ -235,7 +265,7 @@ export function HrReportsCenter({
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white font-bold text-sm whitespace-nowrap min-h-[44px]"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>Exportar Escala 5x2 (.xlsx)</span>
+              <span>Exportar Escala (.xlsx)</span>
             </button>
           )}
           {activeTab === 'worked_hours' && (
@@ -266,7 +296,7 @@ export function HrReportsCenter({
         {[
           {
             id: 'schedule_5x2' as HrReportTab,
-            label: 'Escala Semanal (5x2)',
+            label: 'Escala Semanal',
             icon: CalendarDays,
           },
           {
@@ -319,7 +349,7 @@ export function HrReportsCenter({
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
             <Scale className="w-4 h-4 text-[#F97316]" />
-            <span>Parâmetros de Jornada (CLT / Escala 5x2) e Filtros</span>
+            <span>Parâmetros de Jornada (CLT / Escalas) e Filtros</span>
           </div>
           <span className="text-[11px] font-semibold text-slate-500">
             Tolerância Art. 58 §1º (±{dailyToleranceMinutes} min) · Interjornada
@@ -327,7 +357,7 @@ export function HrReportsCenter({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {activeTab === 'schedule_5x2' ? (
             <div className="sm:col-span-2">
               <label className="block text-xs font-bold text-slate-600 mb-1">
@@ -413,7 +443,33 @@ export function HrReportsCenter({
 
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">
-              Regime Contratual 5x2
+              Modelo de Escala / Dias Úteis
+            </label>
+            <select
+              value={schedulePattern}
+              onChange={(e) =>
+                setSchedulePattern(e.target.value as WorkSchedulePattern)
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+            >
+              <option value="6x1_mon_sat_4h">
+                Seg a Sáb (6x1 · Sábado 4h · Folga Dom)
+              </option>
+              <option value="6x1_mon_sat_even">
+                Seg a Sáb (6x1 · Carga Igual · Folga Dom)
+              </option>
+              <option value="5x2_tue_sat">
+                Ter a Sáb (5x2 · Inclui Sábado · Folga Dom/Seg)
+              </option>
+              <option value="5x2_mon_fri">
+                Seg a Sex (5x2 · Folga Sáb/Dom)
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Carga Horária Semanal
             </label>
             <select
               value={weeklyHours}
@@ -422,9 +478,34 @@ export function HrReportsCenter({
               }
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
             >
-              <option value={44}>44h/sem (8h48/dia Seg–Sex)</option>
-              <option value={40}>40h/sem (8h00/dia Seg–Sex)</option>
-              <option value={36}>36h/sem (7h12/dia Seg–Sex)</option>
+              {schedulePattern === '6x1_mon_sat_4h' && (
+                <>
+                  <option value={44}>44h/sem (8h00 Seg–Sex + 4h00 Sáb)</option>
+                  <option value={40}>40h/sem (7h12 Seg–Sex + 4h00 Sáb)</option>
+                  <option value={36}>36h/sem (6h24 Seg–Sex + 4h00 Sáb)</option>
+                </>
+              )}
+              {schedulePattern === '6x1_mon_sat_even' && (
+                <>
+                  <option value={44}>44h/sem (7h20/dia Seg–Sáb)</option>
+                  <option value={40}>40h/sem (6h40/dia Seg–Sáb)</option>
+                  <option value={36}>36h/sem (6h00/dia Seg–Sáb)</option>
+                </>
+              )}
+              {schedulePattern === '5x2_tue_sat' && (
+                <>
+                  <option value={44}>44h/sem (8h48/dia Ter–Sáb)</option>
+                  <option value={40}>40h/sem (8h00/dia Ter–Sáb)</option>
+                  <option value={36}>36h/sem (7h12/dia Ter–Sáb)</option>
+                </>
+              )}
+              {schedulePattern === '5x2_mon_fri' && (
+                <>
+                  <option value={44}>44h/sem (8h48/dia Seg–Sex)</option>
+                  <option value={40}>40h/sem (8h00/dia Seg–Sex)</option>
+                  <option value={36}>36h/sem (7h12/dia Seg–Sex)</option>
+                </>
+              )}
             </select>
           </div>
 
@@ -466,6 +547,17 @@ export function HrReportsCenter({
             </button>
           ))}
         </div>
+
+        {dateRangeInvalid && (
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-xl">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>
+              A Data Inicial ({formatDateBR(startDate)}) está maior que a Data
+              Final ({formatDateBR(endDate)}). Ajuste o período para visualizar os
+              registros.
+            </span>
+          </div>
+        )}
       </div>
 
       {/* RELATÓRIO 1: ESCALA SEMANAL (5x2) */}
@@ -483,7 +575,7 @@ export function HrReportsCenter({
             </div>
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
               <div className="text-xs font-semibold text-slate-500">
-                Regulares na Escala 5x2
+                Regulares na Escala
               </div>
               <div className="text-2xl font-extrabold font-mono text-[#10B981] mt-1 tabular-nums">
                 {weeklyScheduleRows.filter((r) => r.compliant5x2).length}
@@ -528,7 +620,7 @@ export function HrReportsCenter({
                       </div>
                       {d.isRestDay && (
                         <div className="text-[9px] uppercase tracking-wider text-[#F97316] mt-0.5">
-                          Folga 5x2
+                          Folga / DSR
                         </div>
                       )}
                     </th>
@@ -536,7 +628,9 @@ export function HrReportsCenter({
                   <th className="py-3 px-3 text-right min-w-[115px]">
                     Total Semana
                   </th>
-                  <th className="py-3 px-4 min-w-[160px]">Conformidade 5x2</th>
+                  <th className="py-3 px-4 min-w-[160px]">
+                    Conformidade Escala
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -558,7 +652,7 @@ export function HrReportsCenter({
                         </div>
                         <div className="font-mono text-[11px] text-slate-500">
                           {formatCPF(row.promoter.cpf)} · {row.daysWorkedCount}
-                          /5 dias
+                          /{row.maxWorkdaysPerWeek} dias
                         </div>
                       </td>
 
@@ -589,6 +683,10 @@ export function HrReportsCenter({
                               <div className="font-mono font-bold text-amber-900">
                                 {formatMinutesAsHours(cell.netWorkedMinutes)}
                               </div>
+                              <div className="font-mono text-[10px] text-amber-900/80">
+                                {formatTimeBR(cell.firstCheckInAt).slice(0, 5)}–
+                                {formatTimeBR(cell.lastCheckOutAt).slice(0, 5)}
+                              </div>
                               <div className="text-[10px] font-extrabold text-[#F97316]">
                                 DSR / Extra
                               </div>
@@ -600,7 +698,7 @@ export function HrReportsCenter({
 
                           {cell.status === 'rest' && (
                             <span className="inline-block px-2 py-1 rounded bg-slate-100 text-slate-500 font-bold text-[10px]">
-                              FOLGA 5x2
+                              FOLGA
                             </span>
                           )}
 
@@ -643,7 +741,7 @@ export function HrReportsCenter({
                         {row.compliant5x2 ? (
                           <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 text-[#10B981] border border-emerald-200 font-bold text-[11px]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Regular 5x2</span>
+                            <span>Regular</span>
                           </span>
                         ) : (
                           <div className="space-y-1">
@@ -718,7 +816,7 @@ export function HrReportsCenter({
                 Colaborador
               </h2>
               <span className="text-xs text-slate-500 font-medium">
-                Regime {weeklyHours}h/semana (Escala 5x2)
+                Regime {weeklyHours}h/semana · {scheduleLabel}
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -862,7 +960,7 @@ export function HrReportsCenter({
                           </div>
                           <div className="text-[11px] text-slate-500">
                             {r.weekdayShort}
-                            {r.isRestDay5x2 ? ' · Folga 5x2' : ''}
+                            {r.isRestDay5x2 ? ' · Folga / DSR' : ''}
                           </div>
                         </td>
                         <td className="py-3 px-4 font-bold text-[#0F172A]">
@@ -995,75 +1093,86 @@ export function HrReportsCenter({
                       </td>
                     </tr>
                   ) : (
-                    checkinRows.map(({ visit: v, tolerance, dist, geoConfirmed }) => (
-                      <tr key={v.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono text-xs">
-                          {formatDateBR(v.date)}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-bold text-[#0F172A]">
-                            {v.promoterName}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500">
-                            CPF: {formatCPF(v.promoterCpf)}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-bold text-[#0F172A]">
-                            {v.pdvName}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {v.pdvChain}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs">
-                          <div className="font-bold text-[#0F172A]">
-                            {formatTimeBR(v.checkInAt)}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {v.checkInGeo
-                              ? `${v.checkInGeo.latitude.toFixed(
-                                  5
-                                )}, ${v.checkInGeo.longitude.toFixed(5)}`
-                              : 'Sem GPS'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs">
-                          <div className="font-bold text-[#0F172A]">
-                            {formatTimeBR(v.checkOutAt)}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {v.checkOutGeo
-                              ? `${v.checkOutGeo.latitude.toFixed(
-                                  5
-                                )}, ${v.checkOutGeo.longitude.toFixed(5)}`
-                              : '-'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold">
-                          {v.durationMinutes ?? 0} min
-                        </td>
-                        <td className="py-3 px-4">
-                          {geoConfirmed ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-emerald-50 text-[#10B981] border border-emerald-200">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>
-                                Confirmado
-                                {dist !== undefined ? ` (${dist}m)` : ''}
+                    checkinRows.map(
+                      ({ visit: v, tolerance, dist, gpsStatus }) => (
+                        <tr key={v.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono text-xs">
+                            {formatDateBR(v.date)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-[#0F172A]">
+                              {v.promoterName}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              CPF: {formatCPF(v.promoterCpf)}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-[#0F172A]">
+                              {v.pdvName}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {v.pdvChain}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs">
+                            <div className="font-bold text-[#0F172A]">
+                              {formatTimeBR(v.checkInAt)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {v.checkInGeo
+                                ? `${v.checkInGeo.latitude.toFixed(
+                                    5
+                                  )}, ${v.checkInGeo.longitude.toFixed(5)}`
+                                : 'Sem GPS'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs">
+                            <div className="font-bold text-[#0F172A]">
+                              {formatTimeBR(v.checkOutAt)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {v.checkOutGeo
+                                ? `${v.checkOutGeo.latitude.toFixed(
+                                    5
+                                  )}, ${v.checkOutGeo.longitude.toFixed(5)}`
+                                : '-'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold">
+                            {v.durationMinutes ?? 0} min
+                          </td>
+                          <td className="py-3 px-4">
+                            {gpsStatus === 'confirmed' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-emerald-50 text-[#10B981] border border-emerald-200">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  Confirmado
+                                  {dist !== undefined ? ` (${dist}m)` : ''}
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-red-50 text-[#EF4444] border border-red-200">
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>
-                                Fora do raio
-                                {dist !== undefined
-                                  ? ` (${dist}m / ${tolerance}m)`
-                                  : ''}
+                            ) : gpsStatus === 'simulated' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>GPS Simulado (Fallback)</span>
                               </span>
-                            </span>
-                          )}
-                        </td>
+                            ) : gpsStatus === 'missing' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>Sem GPS</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-red-50 text-[#EF4444] border border-red-200">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>
+                                  Fora do raio
+                                  {dist !== undefined
+                                    ? ` (${dist}m / ${tolerance}m)`
+                                    : ''}
+                                </span>
+                              </span>
+                            )}
+                          </td>
                         <td className="py-3 px-4 text-right">
                           {v.checkInGeo ? (
                             <button
@@ -1146,6 +1255,12 @@ export function HrReportsCenter({
                     ? ` (Distância: ${mapModalVisit.checkInDistanceMeters}m)`
                     : ''}
                 </div>
+                {mapModalVisit.checkInGpsSimulated && (
+                  <div className="col-span-2 font-sans text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg">
+                    Atenção: ponto registrado por fallback (GPS simulado) sem
+                    leitura direta do sensor no aparelho.
+                  </div>
+                )}
               </div>
             </div>
           </div>

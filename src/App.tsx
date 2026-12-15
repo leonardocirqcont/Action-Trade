@@ -71,6 +71,40 @@ export default function App() {
     return 'dashboard';
   };
 
+  const isTabAllowedForRole = useCallback(
+    (role: UserProfile['role'], tab: string): boolean => {
+      if (role === 'admin') {
+        return [
+          'dashboard',
+          'accesses',
+          'promoters',
+          'pdvs',
+          'suppliers',
+          'products',
+          'routes',
+          'surveys',
+          'reports',
+          'hr_reports',
+        ].includes(tab);
+      }
+      if (role === 'commercial') {
+        return [
+          'dashboard',
+          'promoters',
+          'pdvs',
+          'suppliers',
+          'products',
+          'routes',
+          'surveys',
+          'reports',
+        ].includes(tab);
+      }
+      if (role === 'hr') return tab === 'hr_reports';
+      return tab === 'today_route' || tab === 'history';
+    },
+    []
+  );
+
   const loadTenantData = useCallback(async (tenantId: string) => {
     const snap = await dbService.getTenantSnapshot(tenantId);
     setUsers(snap.users);
@@ -205,7 +239,7 @@ export default function App() {
     await refreshSyncStatus(user);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem('action_session_user');
     sessionStorage.removeItem('action_session_user');
     setCurrentUser(null);
@@ -213,7 +247,36 @@ export default function App() {
     setSyncStatus(null);
     setSyncError(null);
     setPasswordModalOpen(false);
-  };
+  }, []);
+
+  // Reconcilia sessão ativa quando a lista de usuários é atualizada pelo servidor/admin
+  useEffect(() => {
+    if (!currentUser || users.length === 0) return;
+    const matched = users.find(
+      (u) => u.id === currentUser.id && u.tenantId === currentUser.tenantId
+    );
+    if (!matched || !matched.active) {
+      handleLogout();
+      return;
+    }
+    const changed =
+      matched.role !== currentUser.role ||
+      matched.name !== currentUser.name ||
+      matched.mustChangePassword !== currentUser.mustChangePassword ||
+      matched.password !== currentUser.password ||
+      matched.login !== currentUser.login ||
+      matched.active !== currentUser.active;
+
+    if (changed) {
+      localStorage.setItem('action_session_user', JSON.stringify(matched));
+      sessionStorage.setItem('action_session_user', JSON.stringify(matched));
+      setCurrentUser(matched);
+    }
+    if (!isTabAllowedForRole(matched.role, activeTab)) {
+      setActiveVisit(null);
+      setActiveTab(getDefaultTabForRole(matched.role));
+    }
+  }, [currentUser, users, activeTab, handleLogout, isTabAllowedForRole]);
 
   const handleSubmitOwnPassword = async (
     currentPassword: string,
@@ -485,8 +548,11 @@ export default function App() {
           syncing={syncing}
           onManualSync={handleManualSync}
           onStartOrOpenVisit={async (v) => {
-            await dbService.saveVisit(v);
-            await loadTenantData(currentUser.tenantId);
+            const alreadySaved = visits.some((existing) => existing.id === v.id);
+            if (!v.locked && !alreadySaved) {
+              await dbService.saveVisit(v);
+              await loadTenantData(currentUser.tenantId);
+            }
             setActiveVisit(v);
           }}
         />

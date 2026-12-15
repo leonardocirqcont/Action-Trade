@@ -7,6 +7,7 @@ import {
   Building2,
   CheckCircle2,
   XCircle,
+  AlertCircle,
 } from 'lucide-react';
 import { formatCNPJ, formatPhone, onlyDigits } from '@/src/lib/validators';
 import {
@@ -31,6 +32,7 @@ export function SupplierManager({
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<Supplier | null>(null);
 
   const [form, setForm] = useState({
     name: '',
@@ -267,7 +269,7 @@ export function SupplierManager({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteSupplier(s.id)}
+                      onClick={() => setDeleteConfirm(s)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-[#EF4444] text-xs font-bold hover:bg-red-50"
                       aria-label="Excluir fornecedor"
                     >
@@ -410,6 +412,44 @@ export function SupplierManager({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2.5 text-[#EF4444]">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <h3 className="font-extrabold text-base text-[#0F172A]">
+                Excluir Fornecedor?
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deseja excluir o fornecedor{' '}
+              <strong className="text-[#0F172A]">{deleteConfirm.name}</strong>?
+              Produtos e pesquisas vinculados ficarão sem fornecedor associado.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = deleteConfirm;
+                  setDeleteConfirm(null);
+                  await onDeleteSupplier(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#EF4444] hover:bg-red-600 text-white text-xs font-bold"
+              >
+                Confirmar Exclusão
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

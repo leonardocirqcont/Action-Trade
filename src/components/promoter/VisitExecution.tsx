@@ -36,6 +36,7 @@ import {
   formatDateBR,
   formatDateTimeBR,
   formatTimeBR,
+  sanitizeFileNamePart,
 } from '@/src/lib/validators';
 import { applyPhotoWatermark } from '@/src/lib/watermark';
 import { captureCurrentPosition } from '@/src/lib/geolocation';
@@ -366,7 +367,10 @@ export function VisitExecution({
     if (isLocked || !canCheckout) return;
     setSubmitting(true);
 
-    const finalizeWithGeo = async (geo?: GeoPoint) => {
+    const finalizeWithGeo = async (
+      geo?: GeoPoint,
+      outSimulated = false
+    ) => {
       const checkOutIso = new Date().toISOString();
       const durationMinutes = visit.checkInAt
         ? Math.max(
@@ -386,6 +390,7 @@ export function VisitExecution({
         lockedAt: checkOutIso,
         checkOutAt: checkOutIso,
         checkOutGeo: geo || visit.checkInGeo,
+        checkOutGpsSimulated: outSimulated || Boolean(visit.checkInGpsSimulated && !geo),
         durationMinutes,
         synced: false,
       };
@@ -396,9 +401,12 @@ export function VisitExecution({
 
     try {
       const geoRes = await captureCurrentPosition();
-      await finalizeWithGeo(geoRes.ok ? geoRes.geo : visit.checkInGeo);
+      await finalizeWithGeo(
+        geoRes.ok ? geoRes.geo : visit.checkInGeo,
+        !geoRes.ok
+      );
     } catch {
-      await finalizeWithGeo(visit.checkInGeo);
+      await finalizeWithGeo(visit.checkInGeo, true);
     }
   };
 
@@ -407,7 +415,7 @@ export function VisitExecution({
     setShareFallback(null);
     try {
       const blob = buildExcelBlob([visit]);
-      const fileName = `ACTION_${visit.pdvName.replace(/\s+/g, '_')}_${visit.date}.xlsx`;
+      const fileName = `ACTION_${sanitizeFileNamePart(visit.pdvName, 'PDV')}_${visit.date}.xlsx`;
       const summary = `*ACTION - Relatório de Visita*\nPDV: ${visit.pdvName}\nPromotor: ${visit.promoterName}\nData: ${visit.date}\nPermanência: ${visit.durationMinutes ?? 0} min`;
       const res = await shareFileViaWhatsApp(blob, fileName, summary);
       if (res.mode === 'downloaded') {
@@ -429,7 +437,7 @@ export function VisitExecution({
         [visit],
         `PDV: ${visit.pdvName} · Promotor: ${visit.promoterName} · Data: ${visit.date}`
       );
-      const fileName = `ACTION_Book_${visit.pdvName.replace(/\s+/g, '_')}_${visit.date}.pptx`;
+      const fileName = `ACTION_Book_${sanitizeFileNamePart(visit.pdvName, 'PDV')}_${visit.date}.pptx`;
       const summary = `*ACTION - Book Fotográfico*\nPDV: ${visit.pdvName}\nPromotor: ${visit.promoterName}\nFotos enviadas: ${totalPhotosCount}`;
       const res = await shareFileViaWhatsApp(blob, fileName, summary);
       if (res.mode === 'downloaded') {
@@ -445,7 +453,7 @@ export function VisitExecution({
     setShareFallback(null);
     try {
       const blob = buildOrderSuggestionPdfBlob(visit);
-      const fileName = `ACTION_Pedido_${visit.pdvName.replace(/\s+/g, '_')}_${visit.date}.pdf`;
+      const fileName = `ACTION_Pedido_${sanitizeFileNamePart(visit.pdvName, 'PDV')}_${visit.date}.pdf`;
       const summary = `*ACTION - Sugestão de Pedido*\nPDV: ${visit.pdvName}\nPromotor: ${visit.promoterName}\nGerente: ${
         visit.orderSuggestion?.managerName || 'Validado em loja'
       }`;

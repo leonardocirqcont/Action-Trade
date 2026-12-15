@@ -124,13 +124,22 @@ export function buildWorkdayExcelBlob(
     const pdv = pdvs.find((p) => p.id === v.pdvId);
     const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
     const dist = v.checkInDistanceMeters;
+    const isSimulated = Boolean(v.checkInGpsSimulated);
     const geoStatus = !v.checkInGeo
       ? 'Sem GPS'
+      : isSimulated
+      ? 'GPS Simulado (Fallback)'
       : dist === undefined
       ? 'GPS Registrado'
       : dist <= tolerance
       ? 'Confirmado no Raio'
       : 'Fora do Raio (Auditoria)';
+
+    const checkOutCoords = v.checkOutGeo
+      ? `${v.checkOutGeo.latitude.toFixed(6)}, ${v.checkOutGeo.longitude.toFixed(6)}${
+          v.checkOutGpsSimulated ? ' (Simulado)' : ''
+        }`
+      : '-';
 
     return {
       Data: formatDateBR(v.date),
@@ -146,9 +155,7 @@ export function buildWorkdayExcelBlob(
       Raio_Tolerancia_m: tolerance,
       Confirmacao_Geolocalizacao: geoStatus,
       CheckOut_Hora: formatTimeBR(v.checkOutAt),
-      CheckOut_GPS: v.checkOutGeo
-        ? `${v.checkOutGeo.latitude.toFixed(6)}, ${v.checkOutGeo.longitude.toFixed(6)}`
-        : '-',
+      CheckOut_GPS: checkOutCoords,
       Permanencia_Minutos: v.durationMinutes ?? 0,
       Status: v.locked ? 'Concluída' : 'Em andamento',
     };
@@ -166,6 +173,7 @@ export function buildWorkdayExcelBlob(
       lastOut?: string;
       totalMinutes: number;
       insideRadius: number;
+      simulatedGps: number;
       outsideRadius: number;
     }
   >();
@@ -174,8 +182,10 @@ export function buildWorkdayExcelBlob(
     const key = `${v.date}__${v.promoterId}`;
     const pdv = pdvs.find((p) => p.id === v.pdvId);
     const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
+    const isSimulated = Boolean(v.checkInGpsSimulated);
     const isInside =
-      v.checkInGeo &&
+      !isSimulated &&
+      Boolean(v.checkInGeo) &&
       (v.checkInDistanceMeters === undefined ||
         v.checkInDistanceMeters <= tolerance);
 
@@ -186,6 +196,7 @@ export function buildWorkdayExcelBlob(
       pdvsCount: 0,
       totalMinutes: 0,
       insideRadius: 0,
+      simulatedGps: 0,
       outsideRadius: 0,
     };
 
@@ -197,7 +208,8 @@ export function buildWorkdayExcelBlob(
     if (v.checkOutAt && (!curr.lastOut || v.checkOutAt > curr.lastOut)) {
       curr.lastOut = v.checkOutAt;
     }
-    if (isInside) curr.insideRadius += 1;
+    if (isSimulated) curr.simulatedGps += 1;
+    else if (isInside) curr.insideRadius += 1;
     else curr.outsideRadius += 1;
 
     dayMap.set(key, curr);
@@ -216,6 +228,7 @@ export function buildWorkdayExcelBlob(
       Permanencia_Total_Min: d.totalMinutes,
       Total_Horas_Em_Loja: `${hrs}h ${String(mins).padStart(2, '0')}m`,
       CheckIns_Dentro_Raio: d.insideRadius,
+      CheckIns_GPS_Simulado: d.simulatedGps,
       CheckIns_Fora_Raio: d.outsideRadius,
     };
   });
@@ -239,24 +252,26 @@ export function buildWorkdayExcelBlob(
 }
 
 /**
- * Gera planilha Excel (.xlsx) da Escala Semanal 5x2 para visão do RH.
+ * Gera planilha Excel (.xlsx) da Escala Semanal (5x2 ou 6x1 com Sábado) para visão do RH.
  */
 export function buildHrWeeklyScheduleExcelBlob(
   rows: HrWeeklyScheduleRow[],
-  weekMondayIso: string
+  weekMondayIso: string,
+  scheduleLabel = 'Escala Semanal'
 ): Blob {
   const sheetRows = rows.map((row) => {
     const obj: Record<string, string | number> = {
       Semana_Inicio: formatDateBR(weekMondayIso),
+      Escala_Jornada: scheduleLabel,
       Promotor: row.promoter.name,
       CPF: row.promoter.cpf,
       Regiao: row.promoter.region,
-      Dias_Trabalhados: row.daysWorkedCount,
+      Dias_Trabalhados: `${row.daysWorkedCount}/${row.maxWorkdaysPerWeek}`,
       Dias_Em_Folga_DSR: row.restDaysWorkedCount,
       Horas_Liquidas_Semana: formatMinutesAsHours(row.totalNetMinutes),
-      Meta_Semanal_5x2: formatMinutesAsHours(row.weeklyTargetMinutes),
+      Meta_Semanal: formatMinutesAsHours(row.weeklyTargetMinutes),
       Saldo_Semanal_Banco: formatMinutesAsHours(row.weeklyBalanceMinutes, true),
-      Conformidade_5x2: row.compliant5x2 ? 'Regular 5x2' : 'Atenção CLT',
+      Conformidade_Escala: row.compliant5x2 ? 'Regular' : 'Atenção CLT',
     };
 
     for (const day of row.weekDays) {
@@ -266,7 +281,7 @@ export function buildHrWeeklyScheduleExcelBlob(
           day.lastCheckOutAt
         )} (${formatMinutesAsHours(day.netWorkedMinutes)})`;
       } else if (day.status === 'rest') {
-        obj[col] = 'FOLGA 5x2';
+        obj[col] = 'FOLGA / DSR';
       } else if (day.status === 'planned_pending') {
         obj[col] = `Previsto (${day.plannedStops} PDVs)`;
       } else {
@@ -282,7 +297,7 @@ export function buildHrWeeklyScheduleExcelBlob(
   XLSX.utils.book_append_sheet(
     wb,
     XLSX.utils.json_to_sheet(sheetRows),
-    'Escala_Semanal_5x2'
+    'Escala_Semanal_RH'
   );
   const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   return new Blob([arrayBuffer], {
@@ -296,13 +311,14 @@ export function buildHrWeeklyScheduleExcelBlob(
 export function buildHrWorkedHoursBankExcelBlob(
   summaries: HrPromoterBankSummary[],
   dailyRecords: HrDailyRecord[],
-  weeklyHours: number
+  weeklyHours: number,
+  scheduleLabel = 'Escala Semanal'
 ): Blob {
   const summaryRows = summaries.map((s) => ({
     Promotor: s.promoterName,
     CPF: s.promoterCpf,
     Regiao: s.region,
-    Regime_5x2: `${weeklyHours}h/semana`,
+    Regime_Jornada: `${weeklyHours}h/semana · ${scheduleLabel}`,
     Dias_Uteis_Periodo: s.scheduledWorkdaysInPeriod,
     Dias_Trabalhados: s.daysWorked,
     Dias_Folga_DSR_Trabalhados: s.restDaysWorked,
@@ -310,7 +326,7 @@ export function buildHrWorkedHoursBankExcelBlob(
     Horas_Liquidas_Trabalhadas: formatMinutesAsHours(s.totalNetWorkedMinutes),
     Horas_Em_PDVs: formatMinutesAsHours(s.totalInStoreMinutes),
     Intervalo_Intrajornada_Deduzido: formatMinutesAsHours(s.totalBreakMinutes),
-    Horas_Extras_DSR_5x2: formatMinutesAsHours(s.totalDsrExtraMinutes),
+    Horas_Extras_DSR: formatMinutesAsHours(s.totalDsrExtraMinutes),
     Saldo_Banco_Horas: formatMinutesAsHours(s.totalBankBalanceMinutes, true),
     GPS_Confirmado: s.confirmedGpsCount,
     GPS_Fora_Raio: s.outsideGpsCount,
@@ -321,7 +337,7 @@ export function buildHrWorkedHoursBankExcelBlob(
   const detailRows = dailyRecords.map((r) => ({
     Data: formatDateBR(r.date),
     Dia_Semana: r.weekdayShort,
-    Tipo_Dia_5x2: r.isRestDay5x2 ? 'Folga / DSR' : 'Dia Útil 5x2',
+    Tipo_Dia: r.isRestDay5x2 ? 'Folga / DSR' : 'Dia Útil',
     Promotor: r.promoterName,
     CPF: r.promoterCpf,
     PDVs_Visitados: r.pdvsCount,
@@ -330,7 +346,7 @@ export function buildHrWorkedHoursBankExcelBlob(
     Jornada_Bruta: formatMinutesAsHours(r.grossMinutes),
     Intervalo_Intrajornada: formatMinutesAsHours(r.breakMinutes),
     Horas_Liquidas: formatMinutesAsHours(r.netWorkedMinutes),
-    Meta_Diaria_5x2: formatMinutesAsHours(r.targetMinutes),
+    Meta_Diaria: formatMinutesAsHours(r.targetMinutes),
     Saldo_Dia_Banco_Horas: formatMinutesAsHours(r.bankBalanceMinutes, true),
     GPS_OK: r.confirmedGpsCount,
     GPS_Fora_Raio: r.outsideGpsCount,

@@ -17,6 +17,15 @@ export function onlyDigits(value: string): string {
   return value.replace(/\D/g, '');
 }
 
+export function sanitizeFileNamePart(value: string, fallback = 'arquivo'): string {
+  const cleaned = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
 export function formatCPF(value: string): string {
   const digits = onlyDigits(value).slice(0, 11);
   return digits

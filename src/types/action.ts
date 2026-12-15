@@ -216,8 +216,10 @@ export interface VisitExecution {
   checkInAt?: string;
   checkInGeo?: GeoPoint;
   checkInDistanceMeters?: number;
+  checkInGpsSimulated?: boolean;
   checkOutAt?: string;
   checkOutGeo?: GeoPoint;
+  checkOutGpsSimulated?: boolean;
   durationMinutes?: number;
   surveyTemplateId: string;
   surveyTitle: string;

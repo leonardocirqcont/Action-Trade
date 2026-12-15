@@ -7,6 +7,7 @@ import {
   AlertCircle,
   Building2,
   Tags,
+  Edit2,
 } from 'lucide-react';
 import { onlyDigits } from '@/src/lib/validators';
 import {
@@ -47,6 +48,7 @@ export function SurveyBuilder({
   onSaveSurvey,
   onDeleteSurvey,
 }: SurveyBuilderProps) {
+  const [editingSurvey, setEditingSurvey] = useState<SurveyTemplate | null>(null);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
@@ -55,6 +57,7 @@ export function SurveyBuilder({
   const [fields, setFields] = useState<SurveyField[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [filterSupplierId, setFilterSupplierId] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState<SurveyTemplate | null>(null);
 
   const [newLabel, setNewLabel] = useState('');
   const [newType, setNewType] = useState<SurveyFieldType>('number');
@@ -108,6 +111,28 @@ export function SurveyBuilder({
     setFormError(null);
   };
 
+  const startEditSurvey = (s: SurveyTemplate) => {
+    setEditingSurvey(s);
+    setTitle(s.title);
+    setDescription(s.description);
+    setSupplierId(s.supplierId || '');
+    setSurveyCategory(s.surveyCategory || 'standard');
+    setLinkedPdvIds(s.linkedPdvIds || []);
+    setFields(s.fields || []);
+    setFormError(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const resetSurveyForm = () => {
+    setEditingSurvey(null);
+    setTitle('');
+    setDescription('');
+    setSurveyCategory('standard');
+    setLinkedPdvIds([]);
+    setFields([]);
+    setFormError(null);
+  };
+
   const handleSaveTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
@@ -122,7 +147,7 @@ export function SurveyBuilder({
     setFormError(null);
     const selectedSup = suppliers.find((s) => s.id === supplierId);
     await onSaveSurvey({
-      id: `survey_${Date.now()}`,
+      id: editingSurvey?.id || `survey_${Date.now()}`,
       tenantId,
       supplierId: selectedSup?.id,
       supplierName: selectedSup?.name,
@@ -132,13 +157,9 @@ export function SurveyBuilder({
       description: description.trim(),
       linkedPdvIds,
       fields,
-      createdAt: new Date().toISOString(),
+      createdAt: editingSurvey?.createdAt || new Date().toISOString(),
     });
-    setTitle('');
-    setDescription('');
-    setSurveyCategory('standard');
-    setLinkedPdvIds([]);
-    setFields([]);
+    resetSurveyForm();
   };
 
   const handleImportCsv = async (
@@ -152,6 +173,7 @@ export function SurveyBuilder({
         title: string;
         description: string;
         supplier?: Supplier;
+        category: 'standard' | 'competitor';
         fields: SurveyField[];
       }
     >();
@@ -232,7 +254,7 @@ export function SurveyBuilder({
         tenantId,
         supplierId: grp.supplier?.id,
         supplierName: grp.supplier?.name,
-        surveyCategory: (grp as { category?: 'standard' | 'competitor' }).category || 'standard',
+        surveyCategory: grp.category || 'standard',
         enableBarcodeProductScan: true,
         title: grp.title,
         description: grp.description,
@@ -273,6 +295,7 @@ export function SurveyBuilder({
           'tipo_campo',
           'obrigatorio',
           'opcoes_ou_categoria',
+          'tipo_categoria',
         ]}
         exampleRows={[
           [
@@ -283,6 +306,7 @@ export function SurveyBuilder({
             'number',
             'SIM',
             '',
+            'standard',
           ],
           [
             'Auditoria Laticínios Campo Belo',
@@ -292,6 +316,7 @@ export function SurveyBuilder({
             'photo',
             'SIM',
             'Gôndola Depois',
+            'standard',
           ],
         ]}
         onImportRows={handleImportCsv}
@@ -303,16 +328,29 @@ export function SurveyBuilder({
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-bold text-base text-[#0F172A]">
-            Novo Modelo de Pesquisa Personalizada
+            {editingSurvey
+              ? 'Editar Modelo de Pesquisa'
+              : 'Novo Modelo de Pesquisa Personalizada'}
           </h2>
-          <button
-            type="button"
-            onClick={applyCompetitorPreset}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-          >
-            <Tags className="w-3.5 h-3.5 text-[#F97316]" />
-            <span>Carregar Modelo: Pesquisa de Concorrência</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {editingSurvey && (
+              <button
+                type="button"
+                onClick={resetSurveyForm}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancelar Edição
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={applyCompetitorPreset}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+            >
+              <Tags className="w-3.5 h-3.5 text-[#F97316]" />
+              <span>Carregar Modelo: Pesquisa de Concorrência</span>
+            </button>
+          </div>
         </div>
 
         {formError && (
@@ -537,12 +575,23 @@ export function SurveyBuilder({
           </div>
         )}
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {editingSurvey && (
+            <button
+              type="button"
+              onClick={resetSurveyForm}
+              className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-sm min-h-[44px]"
+            >
+              Cancelar
+            </button>
+          )}
           <button
             type="submit"
             className="px-6 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white font-bold text-sm min-h-[44px]"
           >
-            Salvar Modelo de Pesquisa
+            {editingSurvey
+              ? 'Atualizar Modelo de Pesquisa'
+              : 'Salvar Modelo de Pesquisa'}
           </button>
         </div>
       </form>
@@ -598,14 +647,24 @@ export function SurveyBuilder({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onDeleteSurvey(s.id)}
-                className="p-1.5 rounded-lg text-[#EF4444] hover:bg-red-50"
-                aria-label="Excluir modelo de pesquisa"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => startEditSurvey(s)}
+                  className="p-1.5 rounded-lg text-[#0F172A] hover:bg-slate-100"
+                  aria-label="Editar modelo de pesquisa"
+                >
+                  <Edit2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirm(s)}
+                  className="p-1.5 rounded-lg text-[#EF4444] hover:bg-red-50"
+                  aria-label="Excluir modelo de pesquisa"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div className="divide-y divide-slate-100 border-t border-slate-100 pt-2">
               {s.surveyCategory === 'competitor' && (
@@ -637,6 +696,43 @@ export function SurveyBuilder({
           </div>
         ))}
       </div>
+
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2.5 text-[#EF4444]">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <h3 className="font-extrabold text-base text-[#0F172A]">
+                Excluir Pesquisa?
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deseja excluir o modelo{' '}
+              <strong className="text-[#0F172A]">{deleteConfirm.title}</strong>?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = deleteConfirm;
+                  setDeleteConfirm(null);
+                  await onDeleteSurvey(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#EF4444] hover:bg-red-600 text-white text-xs font-bold"
+              >
+                Confirmar Exclusão
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

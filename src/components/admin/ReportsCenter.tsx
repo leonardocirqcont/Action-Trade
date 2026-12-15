@@ -32,6 +32,7 @@ import {
   formatDateBR,
   formatTimeBR,
   getTodayISO,
+  sanitizeFileNamePart,
 } from '@/src/lib/validators';
 import type { PDV, UserProfile, VisitExecution } from '@/src/types/action';
 
@@ -53,6 +54,8 @@ export function ReportsCenter({
   const [reportTab, setReportTab] = useState<ReportTab>(
     hideWorkdayTab ? 'stock_shelf' : 'workday'
   );
+  const effectiveReportTab: ReportTab =
+    hideWorkdayTab && reportTab === 'workday' ? 'stock_shelf' : reportTab;
 
   // Filtros de período (usados em Jornada, Concorrência e Visão Geral)
   const [startDate, setStartDate] = useState(getTodayISO());
@@ -86,6 +89,10 @@ export function ReportsCenter({
     () => Array.from(new Set(pdvs.map((p) => p.chain))),
     [pdvs]
   );
+
+  const dateRangeInvalid =
+    effectiveReportTab !== 'stock_shelf' &&
+    Boolean(startDate && endDate && startDate > endDate);
 
   // Visitas filtradas por intervalo de datas
   const filteredVisits = useMemo(() => {
@@ -124,13 +131,26 @@ export function ReportsCenter({
       const pdv = pdvs.find((p) => p.id === v.pdvId);
       const tolerance = v.pdvToleranceMeters ?? pdv?.toleranceMeters ?? 150;
       const dist = v.checkInDistanceMeters;
+      const isSimulated = Boolean(v.checkInGpsSimulated);
       const geoConfirmed =
-        Boolean(v.checkInGeo) && (dist === undefined || dist <= tolerance);
+        !isSimulated &&
+        Boolean(v.checkInGeo) &&
+        (dist === undefined || dist <= tolerance);
+      const gpsStatus: 'confirmed' | 'simulated' | 'outside' | 'missing' =
+        !v.checkInGeo
+          ? 'missing'
+          : isSimulated
+          ? 'simulated'
+          : geoConfirmed
+          ? 'confirmed'
+          : 'outside';
+
       return {
         visit: v,
         tolerance,
         dist,
         geoConfirmed,
+        gpsStatus,
       };
     });
   }, [filteredVisits, pdvs]);
@@ -148,6 +168,7 @@ export function ReportsCenter({
         lastOut?: string;
         totalMinutes: number;
         confirmedGps: number;
+        simulatedGps: number;
         outsideGps: number;
       }
     >();
@@ -163,6 +184,7 @@ export function ReportsCenter({
         pdvsCount: 0,
         totalMinutes: 0,
         confirmedGps: 0,
+        simulatedGps: 0,
         outsideGps: 0,
       };
 
@@ -174,7 +196,8 @@ export function ReportsCenter({
       if (v.checkOutAt && (!curr.lastOut || v.checkOutAt > curr.lastOut)) {
         curr.lastOut = v.checkOutAt;
       }
-      if (row.geoConfirmed) curr.confirmedGps += 1;
+      if (row.gpsStatus === 'confirmed') curr.confirmedGps += 1;
+      else if (row.gpsStatus === 'simulated') curr.simulatedGps += 1;
       else curr.outsideGps += 1;
 
       map.set(key, curr);
@@ -413,7 +436,7 @@ export function ReportsCenter({
         </div>
 
         <div className="flex flex-wrap gap-2.5">
-          {reportTab === 'workday' && (
+          {effectiveReportTab === 'workday' && (
             <button
               type="button"
               onClick={handleExportWorkdayExcel}
@@ -424,7 +447,7 @@ export function ReportsCenter({
             </button>
           )}
 
-          {reportTab === 'stock_shelf' && (
+          {effectiveReportTab === 'stock_shelf' && (
             <button
               type="button"
               onClick={handleExportStockShelfExcel}
@@ -435,7 +458,7 @@ export function ReportsCenter({
             </button>
           )}
 
-          {reportTab === 'competitor' && (
+          {effectiveReportTab === 'competitor' && (
             <button
               type="button"
               onClick={handleExportCompetitorExcel}
@@ -446,7 +469,7 @@ export function ReportsCenter({
             </button>
           )}
 
-          {reportTab === 'overview' && (
+          {effectiveReportTab === 'overview' && (
             <>
               <button
                 type="button"
@@ -507,7 +530,7 @@ export function ReportsCenter({
           },
         ].map((tab) => {
           const Icon = tab.icon;
-          const active = reportTab === tab.id;
+          const active = effectiveReportTab === tab.id;
           return (
             <button
               key={tab.id}
@@ -546,7 +569,7 @@ export function ReportsCenter({
           <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
             <Filter className="w-4 h-4 text-[#F97316]" />
             <span>
-              {reportTab === 'stock_shelf'
+              {effectiveReportTab === 'stock_shelf'
                 ? 'Filtro por Dia Exato da Pesquisa (Nunca soma datas diferentes)'
                 : 'Filtros do Relatório'}
             </span>
@@ -554,7 +577,7 @@ export function ReportsCenter({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {reportTab === 'stock_shelf' ? (
+          {effectiveReportTab === 'stock_shelf' ? (
             <>
               <div className="sm:col-span-2 lg:col-span-1">
                 <label className="block text-xs font-bold text-[#F97316] mb-1">
@@ -668,7 +691,7 @@ export function ReportsCenter({
         </div>
 
         {/* Atalhos de Datas Disponíveis para Estoque & Shelf Life */}
-        {reportTab === 'stock_shelf' && (
+        {effectiveReportTab === 'stock_shelf' && (
           <div className="space-y-2.5 pt-2 border-t border-slate-100">
             <div className="flex items-start gap-2 text-xs text-[#0F172A] bg-slate-50 border border-slate-200 p-3 rounded-xl">
               <Calendar className="w-4 h-4 text-[#F97316] shrink-0 mt-0.5" />
@@ -703,10 +726,21 @@ export function ReportsCenter({
             )}
           </div>
         )}
+
+        {dateRangeInvalid && (
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-xl">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>
+              A Data Inicial ({formatDateBR(startDate)}) está maior que a Data
+              Final ({formatDateBR(endDate)}). Ajuste o período para visualizar os
+              registros.
+            </span>
+          </div>
+        )}
       </div>
 
       {/* GUIA 1: CHECK-IN E CHECK-OUT (CONTROLE DE JORNADA DE TRABALHO) */}
-      {reportTab === 'workday' && (
+      {effectiveReportTab === 'workday' && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
@@ -809,6 +843,11 @@ export function ReportsCenter({
                             <span className="font-bold text-[#10B981]">
                               {d.confirmedGps} OK
                             </span>
+                            {d.simulatedGps > 0 && (
+                              <span className="ml-2 font-bold text-amber-700">
+                                · {d.simulatedGps} Simulado
+                              </span>
+                            )}
                             {d.outsideGps > 0 && (
                               <span className="ml-2 font-bold text-[#EF4444]">
                                 · {d.outsideGps} Fora do raio
@@ -856,70 +895,81 @@ export function ReportsCenter({
                       </td>
                     </tr>
                   ) : (
-                    workdayRows.map(({ visit: v, tolerance, dist, geoConfirmed }) => (
-                      <tr key={v.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono text-xs">
-                          {formatDateBR(v.date)}
-                        </td>
-                        <td className="py-3 px-4 font-bold text-[#0F172A]">
-                          {v.promoterName}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-bold text-[#0F172A]">
-                            {v.pdvName}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {v.pdvChain}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs">
-                          <div className="font-bold text-[#0F172A]">
-                            {formatTimeBR(v.checkInAt)}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {v.checkInGeo
-                              ? `${v.checkInGeo.latitude.toFixed(
-                                  5
-                                )}, ${v.checkInGeo.longitude.toFixed(5)}`
-                              : 'Sem GPS'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs">
-                          <div className="font-bold text-[#0F172A]">
-                            {formatTimeBR(v.checkOutAt)}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {v.checkOutGeo
-                              ? `${v.checkOutGeo.latitude.toFixed(
-                                  5
-                                )}, ${v.checkOutGeo.longitude.toFixed(5)}`
-                              : '-'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold">
-                          {v.durationMinutes ?? 0} min
-                        </td>
-                        <td className="py-3 px-4">
-                          {geoConfirmed ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-emerald-50 text-[#10B981] border border-emerald-200">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>
-                                Confirmado
-                                {dist !== undefined ? ` (${dist}m)` : ''}
+                    workdayRows.map(
+                      ({ visit: v, tolerance, dist, gpsStatus }) => (
+                        <tr key={v.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono text-xs">
+                            {formatDateBR(v.date)}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-[#0F172A]">
+                            {v.promoterName}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-[#0F172A]">
+                              {v.pdvName}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {v.pdvChain}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs">
+                            <div className="font-bold text-[#0F172A]">
+                              {formatTimeBR(v.checkInAt)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {v.checkInGeo
+                                ? `${v.checkInGeo.latitude.toFixed(
+                                    5
+                                  )}, ${v.checkInGeo.longitude.toFixed(5)}`
+                                : 'Sem GPS'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs">
+                            <div className="font-bold text-[#0F172A]">
+                              {formatTimeBR(v.checkOutAt)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {v.checkOutGeo
+                                ? `${v.checkOutGeo.latitude.toFixed(
+                                    5
+                                  )}, ${v.checkOutGeo.longitude.toFixed(5)}`
+                                : '-'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold">
+                            {v.durationMinutes ?? 0} min
+                          </td>
+                          <td className="py-3 px-4">
+                            {gpsStatus === 'confirmed' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-emerald-50 text-[#10B981] border border-emerald-200">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  Confirmado
+                                  {dist !== undefined ? ` (${dist}m)` : ''}
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-red-50 text-[#EF4444] border border-red-200">
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>
-                                Fora do raio
-                                {dist !== undefined
-                                  ? ` (${dist}m / ${tolerance}m)`
-                                  : ''}
+                            ) : gpsStatus === 'simulated' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>GPS Simulado (Fallback)</span>
                               </span>
-                            </span>
-                          )}
-                        </td>
+                            ) : gpsStatus === 'missing' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>Sem GPS</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-red-50 text-[#EF4444] border border-red-200">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>
+                                  Fora do raio
+                                  {dist !== undefined
+                                    ? ` (${dist}m / ${tolerance}m)`
+                                    : ''}
+                                </span>
+                              </span>
+                            )}
+                          </td>
                         <td className="py-3 px-4 text-right">
                           {v.checkInGeo ? (
                             <button
@@ -945,7 +995,7 @@ export function ReportsCenter({
       )}
 
       {/* GUIA 2: ESTOQUE & SHELF LIFE (DIA EXATO SELECIONADO) */}
-      {reportTab === 'stock_shelf' && (
+      {effectiveReportTab === 'stock_shelf' && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
@@ -1058,7 +1108,7 @@ export function ReportsCenter({
       )}
 
       {/* GUIA 3: PESQUISA DE CONCORRÊNCIA */}
-      {reportTab === 'competitor' && (
+      {effectiveReportTab === 'competitor' && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
@@ -1206,7 +1256,7 @@ export function ReportsCenter({
       )}
 
       {/* GUIA 4: VISÃO GERAL & BOOK PPTX */}
-      {reportTab === 'overview' && (
+      {effectiveReportTab === 'overview' && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
@@ -1282,9 +1332,9 @@ export function ReportsCenter({
                               const blob = buildOrderSuggestionPdfBlob(v);
                               triggerBrowserDownload(
                                 blob,
-                                `ACTION_Pedido_${v.pdvName.replace(
-                                  /\s+/g,
-                                  '_'
+                                `ACTION_Pedido_${sanitizeFileNamePart(
+                                  v.pdvName,
+                                  'PDV'
                                 )}_${v.date}.pdf`
                               );
                             }}
@@ -1365,6 +1415,12 @@ export function ReportsCenter({
                     ? ` (Distância do PDV: ${mapModalVisit.checkInDistanceMeters}m)`
                     : ''}
                 </div>
+                {mapModalVisit.checkInGpsSimulated && (
+                  <div className="col-span-2 font-sans text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg">
+                    Atenção: ponto registrado por fallback (GPS simulado) sem
+                    leitura direta do sensor no aparelho.
+                  </div>
+                )}
               </div>
             </div>
           </div>

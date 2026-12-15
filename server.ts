@@ -85,6 +85,17 @@ function getLanUrls(port: number): string[] {
 }
 
 const tenantStore: Record<string, TenantSyncRecord> = loadStore();
+const pendingPasswordOverrides: Record<
+  string,
+  Record<
+    string,
+    {
+      password: string;
+      passwordChangedAt: string;
+      userSnapshot?: Record<string, unknown>;
+    }
+  >
+> = {};
 
 async function startServer() {
   const app = express();
@@ -185,6 +196,29 @@ async function startServer() {
       : Math.max(currentVersion, requestedVersion);
 
     const now = new Date().toISOString();
+    const mergedUsers = Array.isArray(body.users)
+      ? [...(body.users as Array<Record<string, unknown>>)]
+      : [...((existing?.masterData.users as Array<Record<string, unknown>>) || [])];
+
+    const pendingForTenant = pendingPasswordOverrides[tenantId];
+    if (pendingForTenant) {
+      for (const [uid, override] of Object.entries(pendingForTenant)) {
+        const uIdx = mergedUsers.findIndex((u) => u.id === uid);
+        if (uIdx >= 0) {
+          const prevChanged = String(mergedUsers[uIdx].passwordChangedAt || '');
+          if (!prevChanged || override.passwordChangedAt >= prevChanged) {
+            mergedUsers[uIdx] = {
+              ...mergedUsers[uIdx],
+              password: override.password,
+              mustChangePassword: false,
+              passwordChangedAt: override.passwordChangedAt,
+            };
+          }
+        }
+      }
+      delete pendingPasswordOverrides[tenantId];
+    }
+
     const nextRecord: TenantSyncRecord = {
       adminVersion: nextVersion,
       visitsVersion: existing?.visitsVersion || 0,
@@ -195,9 +229,7 @@ async function startServer() {
         existing?.lastUpdatedSummary ||
         'Atualização de cadastros pelo Administrador',
       masterData: {
-        users: Array.isArray(body.users)
-          ? body.users
-          : existing?.masterData.users || [],
+        users: mergedUsers,
         pdvs: Array.isArray(body.pdvs)
           ? body.pdvs
           : existing?.masterData.pdvs || [],
@@ -247,9 +279,31 @@ async function startServer() {
       return;
     }
 
+    const now = new Date().toISOString();
     const record = tenantStore[tenantId];
     if (!record) {
-      res.json({ ok: true, adminVersion: 0 });
+      const snap = body.userSnapshot;
+      if (snap && snap.id === userId) {
+        const mustChange = Boolean(snap.mustChangePassword);
+        if (
+          !mustChange &&
+          typeof snap.password === 'string' &&
+          typeof body.currentPassword === 'string' &&
+          snap.password !== body.currentPassword
+        ) {
+          // Only reject if caller sent a mismatched currentPassword vs snapshot
+          res.status(403).json({ ok: false, error: 'Senha atual incorreta.' });
+          return;
+        }
+      }
+      pendingPasswordOverrides[tenantId] =
+        pendingPasswordOverrides[tenantId] || {};
+      pendingPasswordOverrides[tenantId][userId] = {
+        password: newPassword,
+        passwordChangedAt: now,
+        userSnapshot: body.userSnapshot,
+      };
+      res.json({ ok: true, adminVersion: 0, pending: true });
       return;
     }
 
@@ -257,18 +311,18 @@ async function startServer() {
       ? (record.masterData.users as Array<Record<string, unknown>>)
       : [];
     const idx = users.findIndex((u) => u.id === userId);
-    const now = new Date().toISOString();
 
     if (idx >= 0) {
       const target = users[idx];
       const mustChange = Boolean(target.mustChangePassword);
-      if (
-        !mustChange &&
-        typeof body.currentPassword === 'string' &&
-        target.password !== body.currentPassword
-      ) {
-        res.status(403).json({ ok: false, error: 'Senha atual incorreta.' });
-        return;
+      if (!mustChange) {
+        if (
+          typeof body.currentPassword !== 'string' ||
+          target.password !== body.currentPassword
+        ) {
+          res.status(403).json({ ok: false, error: 'Senha atual incorreta.' });
+          return;
+        }
       }
       users[idx] = {
         ...target,
@@ -277,12 +331,22 @@ async function startServer() {
         passwordChangedAt: now,
       };
     } else if (body.userSnapshot && body.userSnapshot.id === userId) {
+      const mustChange = Boolean(body.userSnapshot.mustChangePassword);
+      if (!mustChange && typeof body.currentPassword !== 'string') {
+        res.status(403).json({ ok: false, error: 'Senha atual obrigatória.' });
+        return;
+      }
       users.push({
         ...body.userSnapshot,
         password: newPassword,
         mustChangePassword: false,
         passwordChangedAt: now,
       });
+    } else {
+      res
+        .status(404)
+        .json({ ok: false, error: 'Usuário não encontrado no servidor.' });
+      return;
     }
 
     record.masterData.users = users;

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Plus,
   ArrowUp,
@@ -7,6 +7,7 @@ import {
   Calendar,
   Store,
   AlertCircle,
+  Edit2,
 } from 'lucide-react';
 import { formatDateBR, getTodayISO, onlyDigits } from '@/src/lib/validators';
 import {
@@ -40,10 +41,36 @@ export function RouteManager({
   onSaveRoute,
   onDeleteRoute,
 }: RouteManagerProps) {
+  const [editingRoute, setEditingRoute] = useState<RoutePlan | null>(null);
   const [promoterId, setPromoterId] = useState(promoters[0]?.id || '');
   const [date, setDate] = useState(getTodayISO());
   const [selectedStops, setSelectedStops] = useState<RouteStop[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<RoutePlan | null>(null);
+
+  useEffect(() => {
+    if (!promoterId && promoters.length > 0) {
+      setPromoterId(promoters[0].id);
+    }
+  }, [promoters, promoterId]);
+
+  const startEditRoute = (route: RoutePlan) => {
+    setEditingRoute(route);
+    setPromoterId(route.promoterId);
+    setDate(route.date);
+    setSelectedStops(
+      route.stops.slice().sort((a, b) => a.order - b.order)
+    );
+    setFormError(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const cancelEditRoute = () => {
+    setEditingRoute(null);
+    setSelectedStops([]);
+    setDate(getTodayISO());
+    setFormError(null);
+  };
 
   const addStop = (pdvId: string) => {
     if (selectedStops.some((s) => s.pdvId === pdvId)) return;
@@ -93,13 +120,14 @@ export function RouteManager({
     }
     setFormError(null);
     await onSaveRoute({
-      id: `route_${Date.now()}`,
+      id: editingRoute?.id || `route_${Date.now()}`,
       tenantId,
       promoterId,
       date,
-      stops: selectedStops,
-      createdAt: new Date().toISOString(),
+      stops: selectedStops.map((s, idx) => ({ ...s, order: idx + 1 })),
+      createdAt: editingRoute?.createdAt || new Date().toISOString(),
     });
+    setEditingRoute(null);
     setSelectedStops([]);
   };
 
@@ -148,11 +176,13 @@ export function RouteManager({
         date: routeDate,
         stops: [],
       };
-      existingGroup.stops.push({
-        pdvId: pdv.id,
-        order: orderNum,
-        surveyTemplateIds: matchedSurvey ? [matchedSurvey.id] : [],
-      });
+      if (!existingGroup.stops.some((s) => s.pdvId === pdv.id)) {
+        existingGroup.stops.push({
+          pdvId: pdv.id,
+          order: orderNum,
+          surveyTemplateIds: matchedSurvey ? [matchedSurvey.id] : [],
+        });
+      }
       grouped.set(key, existingGroup);
     }
 
@@ -219,9 +249,22 @@ export function RouteManager({
         onSubmit={handleSave}
         className="bg-white rounded-2xl border border-slate-200 p-5 space-y-5"
       >
-        <h2 className="font-bold text-base text-[#0F172A]">
-          Montar Novo Roteiro Sequencial
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-base text-[#0F172A]">
+            {editingRoute
+              ? 'Editar Roteiro Sequencial'
+              : 'Montar Novo Roteiro Sequencial'}
+          </h2>
+          {editingRoute && (
+            <button
+              type="button"
+              onClick={cancelEditRoute}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            >
+              Cancelar Edição
+            </button>
+          )}
+        </div>
 
         {formError && (
           <div className="flex items-center gap-2 text-xs font-bold text-[#EF4444] bg-red-50 border border-red-200 p-3 rounded-xl">
@@ -243,7 +286,7 @@ export function RouteManager({
               <option value="">Selecione o promotor...</option>
               {promoters.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.region})
+                  {p.name} ({p.region}){!p.active ? ' [Inativo]' : ''}
                 </option>
               ))}
             </select>
@@ -373,12 +416,23 @@ export function RouteManager({
           </div>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {editingRoute && (
+            <button
+              type="button"
+              onClick={cancelEditRoute}
+              className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-sm min-h-[44px]"
+            >
+              Cancelar
+            </button>
+          )}
           <button
             type="submit"
             className="px-6 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white font-bold text-sm min-h-[44px]"
           >
-            Salvar Roteiro Programado
+            {editingRoute
+              ? 'Atualizar Roteiro'
+              : 'Salvar Roteiro Programado'}
           </button>
         </div>
       </form>
@@ -406,14 +460,24 @@ export function RouteManager({
                       {prom?.name || 'Promotor'}
                     </h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteRoute(route.id)}
-                    className="p-2 rounded-lg text-[#EF4444] hover:bg-red-50"
-                    aria-label="Excluir roteiro"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => startEditRoute(route)}
+                      className="p-2 rounded-lg text-[#0F172A] hover:bg-slate-100"
+                      aria-label="Editar roteiro"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirm(route)}
+                      className="p-2 rounded-lg text-[#EF4444] hover:bg-red-50"
+                      aria-label="Excluir roteiro"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
@@ -443,6 +507,46 @@ export function RouteManager({
           })}
         </div>
       </div>
+
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2.5 text-[#EF4444]">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <h3 className="font-extrabold text-base text-[#0F172A]">
+                Excluir Roteiro?
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deseja excluir o roteiro de{' '}
+              <strong className="text-[#0F172A]">
+                {formatDateBR(deleteConfirm.date)}
+              </strong>{' '}
+              com {deleteConfirm.stops.length} loja(s)?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = deleteConfirm;
+                  setDeleteConfirm(null);
+                  await onDeleteRoute(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#EF4444] hover:bg-red-600 text-white text-xs font-bold"
+              >
+                Confirmar Exclusão
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -89,7 +89,7 @@ export function AppShell({
     { id: 'routes', label: 'Roteiros', icon: Route },
     { id: 'surveys', label: 'Pesquisas', icon: ClipboardList },
     { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
-    { id: 'hr_reports', label: 'RH & Ponto (5x2)', icon: UserCog },
+    { id: 'hr_reports', label: 'RH & Ponto / Escalas', icon: UserCog },
   ];
 
   const commercialNav = [
@@ -104,7 +104,7 @@ export function AppShell({
   ];
 
   const hrNav = [
-    { id: 'hr_reports', label: 'Relatórios RH (5x2)', icon: UserCog },
+    { id: 'hr_reports', label: 'Relatórios RH & Ponto', icon: UserCog },
   ];
 
   const promoterNav = [
@@ -146,13 +146,17 @@ export function AppShell({
     <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
       {/* Sidebar Desktop (Browser Windows) */}
       <aside
-        className={`hidden md:flex flex-col bg-[#0F172A] text-white transition-all duration-200 shrink-0 sticky top-0 h-screen ${
+        className={`hidden md:flex flex-col bg-[#0F172A] text-white transition-all duration-200 shrink-0 sticky top-0 h-screen border-r border-slate-800/80 ${
           collapsed ? 'w-20' : 'w-64'
         }`}
       >
-        <div className="h-14 px-4 flex items-center justify-between border-b border-slate-800">
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            <BrandLogo size="sm" />
+        <div
+          className={`h-14 flex items-center border-b border-slate-800 shrink-0 ${
+            collapsed ? 'px-2 justify-between gap-1' : 'px-4 justify-between gap-2'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BrandLogo size={collapsed ? 'xs' : 'sm'} />
             {!collapsed && (
               <div className="min-w-0">
                 <div className="font-extrabold tracking-tight text-base leading-none">
@@ -167,7 +171,9 @@ export function AppShell({
           <button
             type="button"
             onClick={() => setCollapsed(!collapsed)}
-            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 transition-colors"
+            className={`${
+              collapsed ? 'p-1' : 'p-1.5'
+            } rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors shrink-0`}
             title={collapsed ? 'Expandir menu' : 'Recolher menu'}
             aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}
           >
@@ -179,7 +185,11 @@ export function AppShell({
           </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav
+          className={`flex-1 overflow-y-auto overflow-x-hidden sidebar-scroll ${
+            collapsed ? 'px-2 py-2.5 space-y-1' : 'p-3 space-y-1'
+          }`}
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -188,20 +198,30 @@ export function AppShell({
                 key={item.id}
                 type="button"
                 onClick={() => onChangeTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-semibold text-sm transition-colors whitespace-nowrap min-h-[42px] ${
+                title={collapsed ? item.label : undefined}
+                aria-label={item.label}
+                className={`w-full flex items-center rounded-xl font-semibold text-sm transition-colors whitespace-nowrap ${
+                  collapsed
+                    ? 'justify-center px-0 h-10'
+                    : 'gap-3 px-3.5 py-2 min-h-[40px]'
+                } ${
                   active
-                    ? 'bg-[#F97316] text-white'
+                    ? 'bg-[#F97316] text-white shadow-sm'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className="w-[18px] h-[18px] shrink-0" />
                 {!collapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-800 space-y-2">
+        <div
+          className={`border-t border-slate-800 shrink-0 space-y-2 ${
+            collapsed ? 'p-2' : 'p-3'
+          }`}
+        >
           {!collapsed && (
             <div className="px-3 py-2 rounded-xl bg-slate-800/70">
               <div className="text-xs font-bold truncate">{user.name}</div>
@@ -216,15 +236,22 @@ export function AppShell({
             type="button"
             onClick={onOpenChangePassword}
             title="Alterar minha senha"
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition-colors whitespace-nowrap min-h-[38px]"
+            aria-label="Alterar minha senha"
+            className={`w-full flex items-center justify-center rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition-colors whitespace-nowrap ${
+              collapsed ? 'h-10 px-0' : 'gap-2 px-3 py-2 min-h-[38px]'
+            }`}
           >
-            <KeyRound className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+            <KeyRound className="w-4 h-4 text-[#F97316] shrink-0" />
             {!collapsed && <span>Alterar Senha</span>}
           </button>
           <button
             type="button"
             onClick={onLogout}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-[#EF4444] text-slate-200 hover:text-white font-semibold text-sm transition-colors whitespace-nowrap min-h-[40px]"
+            title="Sair"
+            aria-label="Sair"
+            className={`w-full flex items-center justify-center rounded-xl bg-slate-800 hover:bg-[#EF4444] text-slate-200 hover:text-white font-semibold text-sm transition-colors whitespace-nowrap ${
+              collapsed ? 'h-10 px-0' : 'gap-2 px-3 py-2 min-h-[40px]'
+            }`}
           >
             <LogOut className="w-4 h-4 shrink-0" />
             {!collapsed && <span>Sair</span>}
@@ -426,7 +453,7 @@ export function AppShell({
               </button>
             </div>
 
-            <div className="flex-1 py-4 space-y-1.5 overflow-y-auto">
+            <div className="flex-1 py-4 space-y-1.5 overflow-y-auto sidebar-scroll">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;

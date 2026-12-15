@@ -34,6 +34,8 @@ export function PdvManager({
   const [search, setSearch] = useState('');
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoFeedback, setGeoFeedback] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<PDV | null>(null);
 
   const [form, setForm] = useState({
     fantasyName: '',
@@ -52,6 +54,7 @@ export function PdvManager({
   const openNew = () => {
     setEditing(null);
     setGeoFeedback(null);
+    setFormError(null);
     setForm({
       fantasyName: '',
       legalName: '',
@@ -71,6 +74,7 @@ export function PdvManager({
   const openEdit = (pdv: PDV) => {
     setEditing(pdv);
     setGeoFeedback(null);
+    setFormError(null);
     setForm({
       fantasyName: pdv.fantasyName,
       legalName: pdv.legalName,
@@ -146,6 +150,22 @@ export function PdvManager({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const lat = Number(String(form.latitude).replace(',', '.'));
+    const lng = Number(String(form.longitude).replace(',', '.'));
+    const tol = Number(form.toleranceMeters);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      setFormError('Latitude inválida. Informe um valor entre -90 e 90.');
+      return;
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      setFormError('Longitude inválida. Informe um valor entre -180 e 180.');
+      return;
+    }
+    if (!Number.isFinite(tol) || tol < 50) {
+      setFormError('Raio de tolerância mínimo é de 50 metros.');
+      return;
+    }
+    setFormError(null);
     await onSavePdv({
       id: editing?.id || `pdv_${Date.now()}`,
       tenantId,
@@ -157,9 +177,9 @@ export function PdvManager({
       neighborhood: form.neighborhood.trim(),
       city: form.city.trim(),
       state: form.state.trim().toUpperCase(),
-      latitude: Number(form.latitude) || 0,
-      longitude: Number(form.longitude) || 0,
-      toleranceMeters: Number(form.toleranceMeters) || 200,
+      latitude: lat,
+      longitude: lng,
+      toleranceMeters: Math.round(tol),
       createdAt: editing?.createdAt || new Date().toISOString(),
     });
     setModalOpen(false);
@@ -329,7 +349,7 @@ export function PdvManager({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDeletePdv(pdv.id)}
+                  onClick={() => setDeleteConfirm(pdv)}
                   className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-red-200 text-[#EF4444] text-xs font-bold hover:bg-red-50 min-h-[36px]"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Excluir
@@ -349,6 +369,13 @@ export function PdvManager({
             <h2 className="text-lg font-extrabold text-[#0F172A]">
               {editing ? 'Editar PDV' : 'Cadastrar Novo PDV'}
             </h2>
+
+            {formError && (
+              <div className="flex items-center gap-2 text-xs font-bold text-[#EF4444] bg-red-50 border border-red-200 p-3 rounded-xl">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -557,6 +584,46 @@ export function PdvManager({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2.5 text-[#EF4444]">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <h3 className="font-extrabold text-base text-[#0F172A]">
+                Excluir PDV?
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deseja excluir o PDV{' '}
+              <strong className="text-[#0F172A]">
+                {deleteConfirm.fantasyName}
+              </strong>
+              ? Roteiros que utilizam esta loja precisarão ser revisados.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = deleteConfirm;
+                  setDeleteConfirm(null);
+                  await onDeletePdv(target.id);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#EF4444] hover:bg-red-600 text-white text-xs font-bold"
+              >
+                Confirmar Exclusão
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

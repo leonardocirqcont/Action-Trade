@@ -135,6 +135,12 @@ export function BarcodeScannerModal({
       setCameraActive(false);
       controlsRef.current?.stop();
       controlsRef.current = null;
+      const videoEl = videoRef.current;
+      const stream = videoEl?.srcObject as MediaStream | null;
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (videoEl) videoEl.srcObject = null;
+      }
     };
   }, [open, allowUnregistered]);
 

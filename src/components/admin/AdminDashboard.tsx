@@ -19,6 +19,7 @@ import {
   formatDateTimeBR,
   formatTimeBR,
   getTodayISO,
+  sanitizeFileNamePart,
 } from '@/src/lib/validators';
 import type {
   PDV,
@@ -226,6 +227,11 @@ export function AdminDashboard({
                         {visit.checkInGeo.latitude.toFixed(5)},{' '}
                         {visit.checkInGeo.longitude.toFixed(5)}
                       </span>
+                      {visit.checkInGpsSimulated && (
+                        <span className="font-sans text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                          GPS Simulado (Fallback)
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => setAuditVisit(visit)}
@@ -314,6 +320,11 @@ export function AdminDashboard({
                 <div>
                   <span className="text-slate-500">Distância do PDV:</span>{' '}
                   <strong>{auditVisit.checkInDistanceMeters ?? 0} m</strong>
+                  {auditVisit.checkInGpsSimulated && (
+                    <span className="ml-2 inline-block px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px]">
+                      GPS Simulado (Fallback)
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -431,9 +442,9 @@ export function AdminDashboard({
                         const blob = buildOrderSuggestionPdfBlob(auditVisit);
                         triggerBrowserDownload(
                           blob,
-                          `ACTION_Pedido_${auditVisit.pdvName.replace(
-                            /\s+/g,
-                            '_'
+                          `ACTION_Pedido_${sanitizeFileNamePart(
+                            auditVisit.pdvName,
+                            'PDV'
                           )}_${auditVisit.date}.pdf`
                         );
                       }}

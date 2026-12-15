@@ -97,6 +97,25 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'fix-pwa-dev-hmr-send-before-connect',
+        apply: 'serve',
+        enforce: 'post',
+        transformIndexHtml: {
+          order: 'post',
+          handler(html: string) {
+            return html.replace(
+              /<script\s+id="vite-plugin-pwa:register-dev-sw"[^>]*>[\s\S]*?<\/script>\s*/i,
+              ''
+            );
+          },
+        },
+        transform(_code: string, id: string) {
+          if (id.includes('pwa-entry-point-loaded')) {
+            return 'export default function registerDevSW() {}';
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
